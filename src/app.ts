@@ -56,6 +56,8 @@ app.post("/webhooks/cns", (_req, res) => {
   res.status(503).json({ error: "webhooks_not_configured" });
 });
 app.use("/api/reports", express.json({ limit: "64kb" }), reports);
+// Group messages carry one wrapped key per recipient device.
+app.use("/api/dms", express.json({ limit: "96kb" }));
 app.use(express.json({ limit: "16kb" }));
 app.use("/auth", auth);
 app.use("/api/admin", admin);
@@ -181,6 +183,9 @@ if (import.meta.main) {
       to_regclass('public.notifications') IS NOT NULL AND
       to_regclass('public.dm_conversations') IS NOT NULL AND
       to_regclass('public.dm_messages') IS NOT NULL AND
+      to_regclass('public.dm_members') IS NOT NULL AND
+      to_regclass('public.dm_receipts') IS NOT NULL AND
+      EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'dm_read_receipts') AND
       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'dm_devices' AND column_name = 'generation') AND
       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'dm_generation') AND
       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'hide_notification_content') AND

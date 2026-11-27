@@ -505,6 +505,20 @@
       "when": 1795684280919,
       "tag": "0071_dm_attachments_drop_legacy",
       "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1795700000000,
+      "tag": "0072_group_dms",
+      "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1795710000000,
+      "tag": "0073_dm_owners",
+      "breakpoints": true
     }
   ]
 }

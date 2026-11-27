@@ -23,20 +23,24 @@ export function notificationPreview(content: string, hasGif = false, hasVoice = 
     : text;
 }
 
-export function pushNotificationContent({ notification, actor, content, hideContent, hasGif, hasVoice }: {
+export function pushNotificationContent({ notification, actor, content, hideContent, hasGif, hasVoice, group = null }: {
   notification: Pick<typeof notifications.$inferSelect, "id" | "kind" | "conversationId" | "postId" | "recipientId">;
   actor: { displayName: string; handle: string; avatarUrl: string | null };
   content: string | null;
   hideContent: boolean;
   hasGif: boolean;
   hasVoice: boolean;
+  /** The group's name ("" when unnamed) for group chats, null for direct chats. */
+  group?: string | null;
 }) {
   const { id, kind, conversationId, postId } = notification;
   const base = { id, title: "ysocial" };
   if (kind === "dm_invite" || kind === "dm_message") {
     return {
       ...base,
-      body: kind === "dm_invite" ? "New chat invite" : "New message",
+      body: group === null
+        ? kind === "dm_invite" ? "New chat invite" : "New message"
+        : kind === "dm_invite" ? "New group invite" : group && !hideContent ? `New message in ${group}` : "New group message",
       icon: "/favicon.png",
       url: conversationId ? `/messages/${conversationId}` : "/messages",
       ...(kind === "dm_message" && !hideContent ? { chatRecipient: notification.recipientId } : {}),

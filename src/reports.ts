@@ -5,6 +5,7 @@ import { AuthError } from "./auth/provider.ts";
 import { requireUser } from "./auth/request.ts";
 import { db } from "./db/index.ts";
 import { dmConversations, dmMessages, posts, reports, users, type ReportSnapshot } from "./db/schema.ts";
+import { activeMemberIds, memberOf } from "./dm-members.ts";
 import { avatarUrlSelection, publicProfileSelection } from "./user-data.ts";
 
 export const reportReasons = [
@@ -87,7 +88,7 @@ async function userTarget(viewerId: string, id: string): Promise<Target> {
 async function messageTarget(viewerId: string, input: { conversationId: string; messageId: string; messages: z.infer<typeof messageText>[] }): Promise<Target> {
   const [conversation] = await db.select().from(dmConversations).where(and(
     eq(dmConversations.id, input.conversationId),
-    or(eq(dmConversations.firstUserId, viewerId), eq(dmConversations.secondUserId, viewerId)),
+    memberOf(viewerId, dmConversations.id),
   ));
   if (!conversation) throw new AuthError(404, "dm_conversation_not_found");
   const ids = [...new Set(input.messages.map(({ id }) => id))];
@@ -106,13 +107,16 @@ async function messageTarget(viewerId: string, input: { conversationId: string; 
   if (reported.senderId === viewerId) throw new AuthError(409, "own_content");
   if (rows.some(({ sequence }) => sequence > reported.sequence)) throw new AuthError(400, "invalid_report");
   const texts = new Map(input.messages.map(({ id, text }) => [id, text]));
-  const peerId = conversation.firstUserId === viewerId ? conversation.secondUserId : conversation.firstUserId;
-  const [peer] = await db.select({ handle: users.handle }).from(users).where(eq(users.id, peerId));
+  const memberIds = await activeMemberIds(db, conversation.id);
+  const members = await db.select({ id: users.id, handle: users.handle }).from(users).where(inArray(users.id, memberIds));
+  const peer = conversation.kind === "direct" ? members.find(({ id }) => id !== viewerId) : undefined;
   return {
     key: reported.id, userId: reported.senderId, handle: reported.senderHandle, conversationId: conversation.id,
     snapshot: {
       type: "message",
       peerHandle: peer?.handle ?? reported.senderHandle,
+      conversationKind: conversation.kind,
+      memberHandles: members.map(({ handle }) => handle).sort(),
       messages: rows.sort((a, b) => (a.sequence < b.sequence ? -1 : 1)).map((row) => ({
         id: row.id,
         senderId: row.senderId,

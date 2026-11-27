@@ -51,6 +51,8 @@ export async function flushPushDeliveries(send = webpush.sendNotification) {
           hasGif: sql<boolean>`${posts.gif} IS NOT NULL`,
           hasVoice: sql<boolean>`${posts.voice} IS NOT NULL`,
           expiresAt: authSessions.expiresAt,
+          group: sql<string | null>`(select case when c.kind = 'group' then coalesce(c.name, '') end
+            from dm_conversations c where c.id = ${notifications.conversationId})`,
         })
         .from(notifications)
         .innerJoin(users, eq(users.id, notifications.actorId))

@@ -5,6 +5,7 @@ import { AuthError } from "./auth/provider.ts";
 export const deviceLimit = 8;
 export const attachmentLimit = 25 * 1024 * 1024;
 export const requestLimit = 3;
+export const groupLimit = 10;
 export const directoryLimit = 128;
 export const pendingLifetime = 15 * 60_000;
 export const identifier = z.uuid().refine((value) => value === value.toLowerCase());
@@ -30,7 +31,7 @@ export const messageInput = z.strictObject({
   signature,
   envelopes: z.record(identifier, base64(344, 256)),
   attachmentId: identifier.optional(),
-}).refine(({ envelopes }) => Object.keys(envelopes).length <= deviceLimit * 2);
+}).refine(({ envelopes }) => Object.keys(envelopes).length <= deviceLimit * groupLimit);
 
 export type DeviceKeys = Pick<z.infer<typeof newDevice>, "id" | "encryptionKey" | "signingKey"> & { userId: string };
 export type MessageInput = z.infer<typeof messageInput>;

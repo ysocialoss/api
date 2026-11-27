@@ -72,6 +72,7 @@ export const users = pgTable(
     notificationPromptDismissed: boolean("notification_prompt_dismissed").notNull().default(false),
     dmGeneration: integer("dm_generation").notNull().default(1),
     dmOptedOut: boolean("dm_opted_out").notNull().default(false),
+    dmReadReceipts: boolean("dm_read_receipts").notNull().default(true),
     hideNotificationContent: boolean("hide_notification_content").notNull().default(false),
     mutedNotificationKinds: text("muted_notification_kinds").$type<(typeof notificationKind.enumValues)[number]>().array().notNull().default(sql`'{}'::text[]`),
     navigation: text().array(),
@@ -137,13 +138,24 @@ export const dmDevices = pgTable("dm_devices", {
 
 export const dmInviteStatus = pgEnum("dm_invite_status", ["pending", "accepted", "declined"]);
 
+export const dmConversationKind = pgEnum("dm_conversation_kind", ["direct", "group"]);
+export const dmMemberRole = pgEnum("dm_member_role", ["owner", "admin", "member"]);
+export const dmMemberStatus = pgEnum("dm_member_status", ["pending", "accepted"]);
+export const dmMessageKind = pgEnum("dm_message_kind", ["user", "system"]);
+
 export const dmConversations = pgTable("dm_conversations", {
   id: uuid().defaultRandom().primaryKey(),
-  firstUserId: uuid("first_user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
-  secondUserId: uuid("second_user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  kind: dmConversationKind().notNull().default("direct"),
+  name: text(),
+  createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  // Set only for direct conversations, where they keep each pair unique.
+  firstUserId: uuid("first_user_id").references(() => users.id, { onDelete: "cascade" }),
+  secondUserId: uuid("second_user_id").references(() => users.id, { onDelete: "cascade" }),
   invitedBy: uuid("invited_by"),
   inviteStatus: dmInviteStatus("invite_status").notNull().default("accepted"),
   lastMessageAt: timestamp("last_message_at", { withTimezone: true }),
+  // Legacy: hidden state lives in dm_members.hidden_at.
   firstHiddenAt: timestamp("first_hidden_at", { withTimezone: true }),
   secondHiddenAt: timestamp("second_hidden_at", { withTimezone: true }),
 }, (table) => [
@@ -154,7 +166,34 @@ export const dmConversations = pgTable("dm_conversations", {
     (${table.invitedBy} is null and ${table.inviteStatus} = 'accepted') or
     (${table.invitedBy} is not null and ${table.invitedBy} in (${table.firstUserId}, ${table.secondUserId}))
   `),
+  check("dm_conversations_kind_check", sql`
+    (${table.kind} = 'direct' and ${table.firstUserId} is not null and ${table.secondUserId} is not null and ${table.name} is null) or
+    (${table.kind} = 'group' and ${table.firstUserId} is null and ${table.secondUserId} is null and ${table.invitedBy} is null and ${table.inviteStatus} = 'accepted')
+  `),
+  check("dm_conversations_name_check", sql`${table.name} is null or char_length(${table.name}) between 1 and 64`),
 ]);
+
+export const dmMembers = pgTable("dm_members", {
+  conversationId: uuid("conversation_id").notNull().references(() => dmConversations.id, { onDelete: "cascade" }),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  role: dmMemberRole().notNull().default("member"),
+  status: dmMemberStatus().notNull().default("accepted"),
+  invitedBy: uuid("invited_by"),
+  joinedAt: timestamp("joined_at", { withTimezone: true }).notNull().defaultNow(),
+  joinedSequence: bigint("joined_sequence", { mode: "bigint" }).notNull().default(0n),
+  hiddenAt: timestamp("hidden_at", { withTimezone: true }),
+  leftAt: timestamp("left_at", { withTimezone: true }),
+}, (table) => [
+  primaryKey({ name: "dm_members_pk", columns: [table.conversationId, table.userId] }),
+  index("dm_members_user_idx").on(table.userId).where(sql`${table.leftAt} is null`),
+]);
+
+export type DmSystemEvent = {
+  type: "created" | "added" | "removed" | "left" | "renamed" | "promoted" | "demoted";
+  actorId: string;
+  targetIds?: string[];
+  name?: string | null;
+};
 
 export const dmMessages = pgTable("dm_messages", {
   id: uuid().primaryKey(),
@@ -170,7 +209,18 @@ export const dmMessages = pgTable("dm_messages", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   editedAt: timestamp("edited_at", { withTimezone: true }),
   deletedAt: timestamp("deleted_at", { withTimezone: true }),
-}, (table) => [unique("dm_messages_conversation_sequence_unique").on(table.conversationId, table.sequence)]);
+  kind: dmMessageKind().notNull().default("user"),
+  system: jsonb().$type<DmSystemEvent>(),
+}, (table) => [
+  unique("dm_messages_conversation_sequence_unique").on(table.conversationId, table.sequence),
+  check("dm_messages_system_check", sql`(${table.kind} = 'system') = (${table.system} is not null)`),
+]);
+
+export const dmReceipts = pgTable("dm_receipts", {
+  messageId: uuid("message_id").notNull().references(() => dmMessages.id, { onDelete: "cascade" }),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  readAt: timestamp("read_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [primaryKey({ name: "dm_receipts_pk", columns: [table.messageId, table.userId] })]);
 
 export const dmReactions = pgTable("dm_reactions", {
   messageId: uuid("message_id").notNull().references(() => dmMessages.id, { onDelete: "cascade" }),
@@ -694,6 +744,8 @@ export type ReportSnapshot =
   | {
       type: "message";
       peerHandle: string;
+      conversationKind?: "direct" | "group";
+      memberHandles?: string[];
       messages: { id: string; senderId: string; senderHandle: string; text: string; createdAt: string; reported: boolean }[];
     };
 
