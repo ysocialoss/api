@@ -32,6 +32,14 @@ export const env = z
       .refine((value) => ["http:", "https:"].includes(new URL(value).protocol))
       .transform((value) => new URL(value).origin)
       .optional(),
+    APP_REDIRECT_URIS: z
+      .string()
+      .default("")
+      .transform((value) => value.split(",").map((uri) => uri.trim()).filter(Boolean))
+      .pipe(z.array(z.url().refine((uri) => {
+        const url = new URL(uri);
+        return !["javascript:", "data:", "file:"].includes(url.protocol) && !url.search && !url.hash;
+      }, { message: "APP_REDIRECT_URIS entries must be app URLs without query or fragment" }))),
     CNS_CLIENT_ID: z.string().min(1).default("ysocial"),
     CNS_DISCOVERY_URL: z
       .url()

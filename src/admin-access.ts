@@ -4,7 +4,7 @@ import { requireApprovedUser, requireOrigin } from "./auth/request.ts";
 import { env } from "./config.ts";
 
 export async function requireStaff(req: Request) {
-  const user = await requireApprovedUser(req);
+  const user = await requireApprovedUser(req, { allowBearer: false });
   if (user.role !== "admin" && user.role !== "moderator")
     throw new AuthError(403, "staff_required");
   return user;
