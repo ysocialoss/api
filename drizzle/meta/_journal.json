@@ -509,15 +509,78 @@
     {
       "idx": 72,
       "version": "7",
-      "when": 1795700000000,
-      "tag": "0072_group_dms",
+      "when": 1795725810868,
+      "tag": "0072_advent_calendar",
       "breakpoints": true
     },
     {
       "idx": 73,
       "version": "7",
-      "when": 1795710000000,
-      "tag": "0073_dm_owners",
+      "when": 1795730891277,
+      "tag": "0073_advent_rewards",
+      "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1795734491277,
+      "tag": "0074_feed_events",
+      "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1795738091277,
+      "tag": "0075_compliance",
+      "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1795741691277,
+      "tag": "0076_report_ai_generated",
+      "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1795745291277,
+      "tag": "0077_contact_messages",
+      "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "7",
+      "when": 1795779308637,
+      "tag": "0078_advent_snow_on_door_one",
+      "breakpoints": true
+    },
+    {
+      "idx": 79,
+      "version": "7",
+      "when": 1795780110128,
+      "tag": "0079_advent_eve_star",
+      "breakpoints": true
+    },
+    {
+      "idx": 80,
+      "version": "7",
+      "when": 1795795598544,
+      "tag": "0080_user_hat_side",
+      "breakpoints": true
+    },
+    {
+      "idx": 81,
+      "version": "7",
+      "when": 1795800000000,
+      "tag": "0081_group_dms",
+      "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1795800100000,
+      "tag": "0082_dm_owners",
       "breakpoints": true
     }
   ]

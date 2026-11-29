@@ -3,10 +3,17 @@ import { notBlockedSql } from "./blocks.ts";
 import { db } from "./db/index.ts";
 import { posts, users } from "./db/schema.ts";
 import { postSelection, repostVisibleSql, serializePost } from "./post-data.ts";
-import { type UserPaint, userSelection } from "./user-data.ts";
+import { type EveStar, type UserPaint, userSelection } from "./user-data.ts";
 import { attachSelfReplies } from "./self-replies.ts";
 
-type FeedUser = { id: string; handle: string; displayName: string; avatarUrl: string | null; paint: UserPaint | null };
+type FeedUser = {
+  id: string;
+  handle: string;
+  displayName: string;
+  avatarUrl: string | null;
+  paint: UserPaint | null;
+  eveStar: EveStar | null;
+};
 type Audience = "public" | "friends";
 type PostRecord = ReturnType<typeof serializePost<Awaited<ReturnType<typeof selectPosts>>[number]>>;
 
@@ -54,12 +61,32 @@ type HomeRow = {
  * feed the same way. The response carries the posts in order, and the repost
  * that surfaced each one (if any) in `repostedBy`.
  */
-export async function homeFeed(
+export function homeFeed(
   viewerId: string | null,
   cursor: { createdAt: string; id: string } | undefined,
   limit: number,
 ) {
+  return chronologicalFeed(viewerId, cursor, limit, null);
+}
+
+export function followingFeed(
+  viewerId: string,
+  cursor: { createdAt: string; id: string } | undefined,
+  limit: number,
+) {
+  return chronologicalFeed(viewerId, cursor, limit, viewerId);
+}
+
+async function chronologicalFeed(
+  viewerId: string | null,
+  cursor: { createdAt: string; id: string } | undefined,
+  limit: number,
+  followerId: string | null,
+) {
   const activity = sql`coalesce(lr.created_at, p.created_at)`;
+  const network = followerId
+    ? sql`(select ${followerId}::uuid union select following_id from user_follows where follower_id = ${followerId})`
+    : null;
   const { rows } = await db.execute<HomeRow>(sql`
     select p.id as post_id, ${activity} as at, ${epochMs(activity)} as at_ms, lr.user_id as reposter_id,
       lr.audience as audience, lr.n::int as others
@@ -69,11 +96,20 @@ export async function homeFeed(
       select r.user_id, r.created_at, r.audience, count(*) over () - 1 as n
       from post_reposts r join users reposter on reposter.id = r.user_id
       where r.post_id = p.id and reposter.banned_at is null and ${repostVisibleSql(viewerId)}
+        ${network ? sql`and r.user_id in ${network}` : sql``}
         ${viewerId ? sql`and ${notBlockedSql(viewerId, sql`r.user_id`)}` : sql``}
       order by r.created_at desc, r.user_id desc
       limit 1
     ) lr on true
-    where p.hidden_at is null and (p.parent_id is null or lr.user_id is not null)
+    where p.hidden_at is null
+      ${
+        network
+          ? sql`and p.id in (
+              select id from posts where parent_id is null and author_id in ${network}
+              union select post_id from post_reposts where user_id in ${network})
+            and ((p.parent_id is null and p.author_id in ${network}) or lr.user_id is not null)`
+          : sql`and (p.parent_id is null or lr.user_id is not null)`
+      }
       ${viewerId ? sql`and ${notBlockedSql(viewerId, sql`p.author_id`)}` : sql``}
       ${
         cursor
@@ -110,15 +146,20 @@ export async function homeFeed(
   };
 }
 
-type ProfileRow = { post_id: string; kind: "repost" | "quote"; audience: Audience | null };
+type ProfileRow = { post_id: string; at_ms: string; kind: "repost" | "quote"; audience: Audience | null };
 /**
  * A profile's Reposts tab: what the person reposted (as the viewer may see it)
  * and the quote posts they wrote, newest first. A quote is listed as its own
  * post; a plain repost lists the original with the person as `repostedBy`.
  */
-export async function profileReposts(profile: FeedUser, viewerId: string | null, limit = 20) {
+export async function profileReposts(
+  profile: FeedUser,
+  viewerId: string | null,
+  limit = 20,
+  cursor?: { createdAt: string; id: string },
+) {
   const { rows } = await db.execute<ProfileRow>(sql`
-    select post_id, at, kind, audience from (
+    select post_id, ${epochMs(sql`at`)} as at_ms, kind, audience from (
       select r.post_id, r.created_at as at, 'repost' as kind, r.audience
       from post_reposts r
       join posts p on p.id = r.post_id
@@ -127,18 +168,28 @@ export async function profileReposts(profile: FeedUser, viewerId: string | null,
       select q.id, q.created_at, 'quote', null::text
       from posts q where q.author_id = ${profile.id} and q.is_quote and q.hidden_at is null
     ) e
+    ${cursor ? sql`where (at, post_id) < (${cursor.createdAt}::timestamptz, ${cursor.id}::uuid)` : sql``}
     order by at desc, post_id desc
-    limit ${limit}
+    limit ${limit + 1}
   `);
-  const postsById = await loadPosts(rows.map((row) => row.post_id), viewerId);
+  const page = rows.slice(0, limit);
+  const postsById = await loadPosts(page.map((row) => row.post_id), viewerId);
   const list: PostRecord[] = [];
   const repostedBy: RepostContexts = {};
-  for (const row of rows) {
+  for (const row of page) {
     const post = postsById.get(row.post_id);
     if (!post) continue;
     list.push(post);
     if (row.kind === "repost" && row.audience)
       repostedBy[post.id] = { by: profile, audience: row.audience, others: 0 };
   }
-  return { posts: list, repostedBy };
+  const last = page.at(-1);
+  return {
+    posts: list,
+    repostedBy,
+    nextCursor:
+      rows.length > limit && last
+        ? Buffer.from(JSON.stringify({ createdAt: new Date(Number(last.at_ms)).toISOString(), id: last.post_id })).toString("base64url")
+        : null,
+  };
 }

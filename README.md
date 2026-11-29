@@ -81,6 +81,9 @@ When you add an API error string, add it there too, in the matching range.
 | YS-3002 | `invalid_profile` | The profile details failed validation. |
 | YS-3003 | `invalid_handle` | The handle is malformed or unavailable. |
 | YS-3004 | `cannot_follow_self` | The caller tried to follow their own profile. |
+| YS-3008 | `invalid_advent_door` | The advent calendar year or door number is malformed. |
+| YS-3009 | `advent_door_closed` | The advent calendar door is not open today, either still locked or already past. |
+| YS-3010 | `advent_reward_not_found` | The advent calendar reward has not been received yet, so it cannot be switched on. |
 
 ## 4xxx: Paging, inbox and push
 
@@ -95,6 +98,8 @@ When you add an API error string, add it there too, in the matching range.
 | YS-4007 | `invalid_push_subscription` | The push subscription is malformed. |
 | YS-4008 | `notification_not_found` | The notification does not exist. |
 | YS-4009 | `push_subscription_not_found` | The push subscription does not exist. |
+| YS-4010 | `invalid_feed_events` | A batch of feed activity events failed validation. |
+| YS-4011 | `invalid_feed_preferences` | The feed preferences update is not valid. |
 
 ## 5xxx: Media
 

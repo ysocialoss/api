@@ -5,6 +5,9 @@ import { pushConfigSchema } from "./push-config.ts";
 
 config({ path: new URL("../.env", import.meta.url), quiet: true });
 
+const blank = <T extends z.ZodType>(schema: T) =>
+  z.preprocess((value) => (value === "" ? undefined : value), schema.optional());
+
 export const env = z
   .object({
     KLIPY_API_KEY: z.string().optional(),
@@ -51,6 +54,20 @@ export const env = z
         .regex(/^[a-fA-F0-9]{64}$/)
         .optional(),
     ),
+    OPERATOR_NAME: blank(z.string().trim().min(1)),
+    OPERATOR_ADDRESS: blank(z.string().trim().min(1)),
+    OPERATOR_EMAIL: blank(z.email()),
+    PRIVACY_EMAIL: blank(z.email()),
+    ABUSE_EMAIL: blank(z.email()),
+    PHOTODNA_URL: blank(z.url({ protocol: /^https?$/ })),
+    PHOTODNA_KEY: blank(z.string().min(1)),
+    // Memory-heavy image work (one large photo is ~120-170 MiB) runs this many jobs at a time per replica;
+    // others wait in a bounded queue and get 429 post_image_busy when it is full or they wait too long.
+    IMAGE_WORK_CONCURRENCY: z.coerce.number().int().min(1).max(4).default(1),
+    IMAGE_WORK_QUEUE: z.coerce.number().int().min(0).max(64).default(8),
+    IMAGE_WORK_WAIT_MS: z.coerce.number().int().min(0).max(120_000).default(20_000),
+    TRUST_PROXY: blank(z.string()),
+    CLIENT_IP_HEADER: blank(z.string().regex(/^[A-Za-z0-9-]+$/)),
     // set on staging so unreleased changelog entries show as "coming soon".
     CHANGELOG_SHOW_UNRELEASED: z.stringbool().default(false),
     NODE_ENV: z
