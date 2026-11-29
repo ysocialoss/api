@@ -49,18 +49,20 @@ test("a signed browser request expires and cannot be replayed against a differen
   assert.equal(validDeviceAccess(keys, "POST", path, "", String(now), proof, now), false);
 });
 
-test("message input accepts the maximum encrypted payload and rejects plaintext or additional envelopes", () => {
+test("message input accepts a full group's encrypted payload and rejects plaintext or additional envelopes", () => {
   const sender = device();
   const encrypted = (bytes) => randomBytes(bytes).toString("base64");
   const conversationId = randomUUID();
   const fields = {
     id: randomUUID(), senderDeviceId: sender.keys.id, version: 1,
     iv: encrypted(12), ciphertext: encrypted(4016),
-    envelopes: Object.fromEntries(Array.from({ length: 16 }, () => [randomUUID(), encrypted(256)])),
+    // Ten members with eight devices each.
+    envelopes: Object.fromEntries(Array.from({ length: 80 }, () => [randomUUID(), encrypted(256)])),
   };
   const message = { ...fields, signature: sender.signPayload(messageProof(conversationId, sender.keys.userId, fields)) };
   assert.ok(messageInput.safeParse(message).success);
-  assert.ok(Buffer.byteLength(JSON.stringify(message)) < 16_384);
+  // The DM router accepts JSON bodies up to 96 KB.
+  assert.ok(Buffer.byteLength(JSON.stringify(message)) < 96 * 1024);
   assert.equal(messageInput.safeParse({ ...message, text: "private" }).success, false);
   assert.equal(messageInput.safeParse({ ...message, envelopes: { ...message.envelopes, [randomUUID()]: encrypted(256) } }).success, false);
   assert.equal(validSignature(sender.keys.signingKey, messageProof(randomUUID(), sender.keys.userId, message), message.signature), false);

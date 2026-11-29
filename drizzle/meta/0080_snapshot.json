@@ -1,5 +1,5 @@
 {
-  "id": "10364830-1ddc-4032-8e76-d995ed27611e",
+  "id": "0465fcf1-3d62-4908-8ebe-b25a5e5ca890",
   "prevId": "ca312814-3524-40c7-8034-b7db1a9a62bc",
   "version": "7",
   "dialect": "postgresql",
@@ -151,71 +151,6 @@
           "value": "\"advent_rewards\".\"doors_opened\" between 0 and 23"
         }
       },
-      "isRLSEnabled": false
-    },
-    "public.app_login_codes": {
-      "name": "app_login_codes",
-      "schema": "",
-      "columns": {
-        "code_hash": {
-          "name": "code_hash",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "session_hash": {
-          "name": "session_hash",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "encrypted_token": {
-          "name": "encrypted_token",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "challenge": {
-          "name": "challenge",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "expires_at": {
-          "name": "expires_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "app_login_codes_session_hash_auth_sessions_token_hash_fk": {
-          "name": "app_login_codes_session_hash_auth_sessions_token_hash_fk",
-          "tableFrom": "app_login_codes",
-          "tableTo": "auth_sessions",
-          "columnsFrom": [
-            "session_hash"
-          ],
-          "columnsTo": [
-            "token_hash"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "app_login_codes_session_hash_unique": {
-          "name": "app_login_codes_session_hash_unique",
-          "nullsNotDistinct": false,
-          "columns": [
-            "session_hash"
-          ]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.auth_identities": {
@@ -3025,18 +2960,6 @@
           "primaryKey": false,
           "notNull": true
         },
-        "app_redirect": {
-          "name": "app_redirect",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "app_challenge": {
-          "name": "app_challenge",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "expires_at": {
           "name": "expires_at",
           "type": "timestamp with time zone",
@@ -5587,6 +5510,12 @@
         "changelog_seen_at": {
           "name": "changelog_seen_at",
           "type": "timestamp (3) with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "hat_side": {
+          "name": "hat_side",
+          "type": "text",
           "primaryKey": false,
           "notNull": false
         },

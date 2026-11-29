@@ -1,5 +1,6 @@
 import { beginDraining, createHealthRouter, isDraining } from "./health.ts";
 import { startMediaCleanup } from "./storage/media-lifecycle.ts";
+import { startMemoryMonitor } from "./memory-monitor.ts";
 import banners from "./banners.ts";
 import avatars from "./avatars.ts";
 import voices from "./voices.ts";
@@ -21,6 +22,7 @@ import topics from "./topics.ts";
 import search from "./search.ts";
 import paints from "./paints.ts";
 import advent from "./advent.ts";
+import celebrations from "./celebrations.ts";
 import dms from "./dms.ts";
 import { attachDmSocket } from "./dm-socket.ts";
 import { startPushDelivery } from "./push-delivery.ts";
@@ -87,6 +89,8 @@ app.post("/webhooks/cns", (_req, res) => {
   res.status(503).json({ error: "webhooks_not_configured" });
 });
 app.use("/api/reports", express.json({ limit: "64kb" }), reports);
+// Group messages carry one wrapped key per recipient device.
+app.use("/api/dms", express.json({ limit: "96kb" }));
 app.use("/api/feed/events", express.json({ limit: "64kb" }));
 app.use(express.json({ limit: "16kb" }));
 app.use("/auth", auth);
@@ -110,6 +114,7 @@ app.use("/api/dms", dms);
 app.use("/api/profiles", profiles);
 app.use("/api/paints", paints);
 app.use("/api/advent", advent);
+app.use("/api/celebrations", celebrations);
 app.use("/api/github", github);
 app.use("/api/connections", connectionRoutes);
 app.use("/api/domains", domainRoutes);
@@ -165,6 +170,7 @@ if (import.meta.main) {
   let stopLiveEvents = () => {};
   let stopGithubRefresh = () => {};
   let stopRetention = () => {};
+  const stopMemoryMonitor = startMemoryMonitor();
   const server = app.listen(env.PORT, () =>
     console.info(`API listening on port ${env.PORT}`),
   );
@@ -185,6 +191,7 @@ if (import.meta.main) {
       dmSocket.stop();
       stopGithubRefresh();
       stopRetention();
+      stopMemoryMonitor();
       setTimeout(() => {
         server.close(() => { void pool.end(); });
         server.closeIdleConnections();
@@ -222,6 +229,9 @@ if (import.meta.main) {
       to_regclass('public.notifications') IS NOT NULL AND
       to_regclass('public.dm_conversations') IS NOT NULL AND
       to_regclass('public.dm_messages') IS NOT NULL AND
+      to_regclass('public.dm_members') IS NOT NULL AND
+      to_regclass('public.dm_receipts') IS NOT NULL AND
+      EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'dm_read_receipts') AND
       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'dm_devices' AND column_name = 'generation') AND
       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'dm_generation') AND
       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'hide_notification_content') AND

@@ -71,12 +71,15 @@ export async function collectExport(userId: string) {
       note: "Direct messages are end-to-end encrypted. The server only holds ciphertext, so their content cannot be exported here. Only your devices hold the keys to read them.",
       devices: await rows(sql`select id, label, root, created_at, revoked_at from dm_devices where user_id = ${id}`),
       conversations: await rows(sql`
-        select c.id, other.handle as with_handle, c.invite_status, c.last_message_at,
-          (select count(*)::int from dm_messages m where m.conversation_id = c.id and m.sender_id = ${id}) as messages_sent
-        from dm_conversations c
-        join users other on other.id = case when c.first_user_id = ${id} then c.second_user_id else c.first_user_id end
-        where ${id} in (c.first_user_id, c.second_user_id)`),
-      messagesSent: await rows(sql`select id, conversation_id, created_at, edited_at, deleted_at, ciphertext from dm_messages where sender_id = ${id} order by created_at`),
+        select c.id, c.kind, c.name, c.invite_status, c.last_message_at, me.role, me.joined_at, me.left_at,
+          (select coalesce(json_agg(u.handle order by u.handle), '[]'::json) from dm_members o
+            join users u on u.id = o.user_id where o.conversation_id = c.id and o.user_id <> ${id}) as with_handles,
+          (select count(*)::int from dm_messages m where m.conversation_id = c.id and m.sender_id = ${id} and m.kind = 'user') as messages_sent
+        from dm_members me
+        join dm_conversations c on c.id = me.conversation_id
+        where me.user_id = ${id}
+        order by c.created_at`),
+      messagesSent: await rows(sql`select id, conversation_id, created_at, edited_at, deleted_at, ciphertext from dm_messages where sender_id = ${id} and kind = 'user' order by created_at`),
     },
   };
   const media: Record<string, Uint8Array> = {};

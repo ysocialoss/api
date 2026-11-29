@@ -58,6 +58,9 @@ test("users report posts, profiles and messages; staff resolve them", async (t) 
       "INSERT INTO dm_conversations (first_user_id, second_user_id) VALUES ($1, $2) RETURNING id",
       [reporter.id < author.id ? reporter.id : author.id, reporter.id < author.id ? author.id : reporter.id],
     );
+    await database.pool.query(
+      "INSERT INTO dm_members (conversation_id, user_id) VALUES ($1, $2), ($1, $3)", [conversation.id, reporter.id, author.id],
+    );
     const messageIds = [randomUUID(), randomUUID(), randomUUID()];
     for (const [index, id] of messageIds.entries()) {
       await database.pool.query(

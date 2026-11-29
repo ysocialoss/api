@@ -565,8 +565,29 @@
     {
       "idx": 80,
       "version": "7",
+      "when": 1795795598544,
+      "tag": "0080_user_hat_side",
+      "breakpoints": true
+    },
+    {
+      "idx": 81,
+      "version": "7",
+      "when": 1795800000000,
+      "tag": "0081_group_dms",
+      "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1795800100000,
+      "tag": "0082_dm_owners",
+      "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "7",
       "when": 1795979053723,
-      "tag": "0080_app_login",
+      "tag": "0083_app_login",
       "breakpoints": true
     }
   ]

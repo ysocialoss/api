@@ -4,6 +4,7 @@ import { z } from "zod";
 import { requireStaff, requireStaffWrite } from "./admin-access.ts";
 import { AuthError } from "./auth/provider.ts";
 import { db } from "./db/index.ts";
+import { activeMemberIds } from "./dm-members.ts";
 import { dmConversations, dmMessages, moderationActivity, posts, reports, users } from "./db/schema.ts";
 import { eraseDmMessage } from "./dm-removal.ts";
 import { publishAccountChange, publishWaitlistChange } from "./live-events.ts";
@@ -240,7 +241,7 @@ router.post("/:id/resolve", async (req, res) => {
     if (change.removeContent && report.targetType === "message" && report.conversationId) {
       const [conversation] = await tx.select().from(dmConversations).where(eq(dmConversations.id, report.conversationId));
       if (conversation && await eraseDmMessage(tx, conversation.id, report.targetKey,
-        [conversation.firstUserId, conversation.secondUserId])) {
+        await activeMemberIds(tx, conversation.id))) {
         actions.push("removed message");
         await log("removeMessage", report.targetUserId ?? report.targetKey, `Report ${report.id}`);
         if (owner && change.ground) await decide("remove_message", "message", report.targetKey);

@@ -1,12 +1,13 @@
-import { randomUUID } from "node:crypto";
-import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
+import { randomInt, randomUUID } from "node:crypto";
+import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, lt, lte, or, sql } from "drizzle-orm";
 import express, { Router, type Request } from "express";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { AuthError } from "./auth/provider.ts";
 import { requireApprovedUser, requireUser } from "./auth/request.ts";
 import { db } from "./db/index.ts";
-import { dmAttachments, dmConversations, dmDevices, dmMessages, dmPollVotes, dmReactions, mediaDeletions, notifications, users } from "./db/schema.ts";
+import { dmAttachments, dmConversations, dmDevices, dmMembers, dmMessages, dmPollVotes, dmReactions, dmReceipts, mediaDeletions, notifications, users } from "./db/schema.ts";
+import { activeMembers, insertSystemMessage, latestSequence, memberOf } from "./dm-members.ts";
 import { discardStagedUpload, stageMediaUpload } from "./storage/media-lifecycle.ts";
 import { getAvatar, requireAvatarStorage } from "./storage/r2.ts";
 import {
@@ -15,7 +16,7 @@ import {
 } from "./dm-protocol.ts";
 import { userSelection } from "./user-data.ts";
 import { recordNotification } from "./notification-events.ts";
-import { attachmentLimit, requestLimit, validReaction } from "./dm-protocol.ts";
+import { attachmentLimit, groupLimit, requestLimit, validReaction } from "./dm-protocol.ts";
 import { previewIconForPost, previewImageForPost, previewsForPost } from "./link-previews.ts";
 import { publishDmChange, publishDmDeviceChange } from "./dm-events.ts";
 import { eraseDmMessage } from "./dm-removal.ts";
@@ -60,18 +61,51 @@ const currentDevices = sql`exists (
   select 1 from users where users.id = ${dmDevices.userId} and users.dm_generation = ${dmDevices.generation}
 )`;
 const pending = and(eq(dmDevices.root, false), isNull(dmDevices.approvedBy), isNull(dmDevices.revokedAt));
-const participants = ({ firstUserId, secondUserId }: Conversation) => [firstUserId, secondUserId];
-const member = (userId: string) => or(eq(dmConversations.firstUserId, userId), eq(dmConversations.secondUserId, userId));
+const member = (userId: string) => memberOf(userId, dmConversations.id);
 const expiryCutoff = () => new Date(Date.now() - pendingLifetime);
-const hiddenFor = (userId: string) => sql`case when ${dmConversations.firstUserId} = ${userId} then ${dmConversations.firstHiddenAt} else ${dmConversations.secondHiddenAt} end`;
-const peerOf = (conversation: Conversation, userId: string) => conversation.firstUserId === userId ? conversation.secondUserId : conversation.firstUserId;
 const inviteFields = { invitedBy: dmConversations.invitedBy, inviteStatus: dmConversations.inviteStatus };
+const handleInput = z.string().toLowerCase().regex(/^[a-z0-9_]{3,32}$/);
+const groupName = z.string().trim().min(1).max(64);
+type Account = Awaited<ReturnType<typeof lockAccounts>>[number];
+type Loaded = Awaited<ReturnType<typeof readConversation>>;
 
-function requireAvailableAccounts(accounts: Awaited<ReturnType<typeof lockAccounts>>, viewerId?: string) {
+function requireAvailableAccounts(accounts: Account[], viewerId?: string) {
   if (accounts.length !== 2 || accounts.some(({ approvedAt, bannedAt }) => !approvedAt || bannedAt))
     throw new AuthError(403, "dm_conversation_unavailable");
   const opted = accounts.find(({ optedOut }) => optedOut);
   if (opted) throw new AuthError(403, opted.id === viewerId ? "dm_opted_out" : "dm_recipient_opted_out");
+}
+
+// Direct chats need both people available. Groups only need the viewer and skip members who can't receive.
+function availableRecipients(conversation: Loaded, accounts: Account[], viewerId: string) {
+  if (conversation.kind === "direct") {
+    requireAvailableAccounts(accounts, viewerId);
+    return accounts.map(({ id }) => id);
+  }
+  const viewer = accounts.find(({ id }) => id === viewerId);
+  if (!viewer?.approvedAt || viewer.bannedAt) throw new AuthError(403, "dm_conversation_unavailable");
+  if (viewer.optedOut) throw new AuthError(403, "dm_opted_out");
+  return accounts.filter(({ approvedAt, bannedAt, optedOut }) => approvedAt && !bannedAt && !optedOut).map(({ id }) => id);
+}
+
+// Groups track invites per member; direct chats keep them on the conversation.
+function inviteOf(conversation: Loaded, userId: string) {
+  if (conversation.kind === "direct") return { invitedBy: conversation.invitedBy, inviteStatus: conversation.inviteStatus };
+  const entry = conversation.members.find((row) => row.userId === userId);
+  return { invitedBy: entry?.invitedBy ?? null, inviteStatus: entry?.status ?? "accepted" };
+}
+
+function peerOf(conversation: Loaded, userId: string) {
+  return conversation.ids.find((id) => id !== userId) ?? userId;
+}
+
+function requireGroup(conversation: Loaded) {
+  if (conversation.kind !== "group") throw new AuthError(400, "dm_group_required");
+}
+
+function requireManager(conversation: Loaded) {
+  requireGroup(conversation);
+  if (conversation.self.status !== "accepted" || conversation.self.role !== "owner") throw new AuthError(403, "dm_group_forbidden");
 }
 
 function isActive(device: Device) {
@@ -109,10 +143,19 @@ async function readContext(req: Request) {
   return { conversation, device, viewer };
 }
 
-async function readConversation(userId: string, id: string) {
-  const conversation = await db.query.dmConversations.findFirst({ where: and(member(userId), eq(dmConversations.id, id)) });
+async function readConversation(userId: string, id: string, database: Transaction | typeof db = db) {
+  const conversation = await database.query.dmConversations.findFirst({ where: and(member(userId), eq(dmConversations.id, id)) });
   if (!conversation) throw new AuthError(404, "dm_conversation_not_found");
-  return conversation;
+  const members = await activeMembers(database, id);
+  const self = members.find((row) => row.userId === userId);
+  if (!self) throw new AuthError(404, "dm_conversation_not_found");
+  return { ...conversation, members, self, ids: members.map((row) => row.userId) };
+}
+
+// Serialises roster changes and sends so the envelope check always sees the current members.
+async function lockConversation(tx: Transaction, userId: string, id: string) {
+  await tx.select({ id: dmConversations.id }).from(dmConversations).where(eq(dmConversations.id, id)).for("update");
+  return readConversation(userId, id, tx);
 }
 
 router.use((_req, res, next) => {
@@ -122,8 +165,16 @@ router.use((_req, res, next) => {
 
 router.get("/preferences", async (req, res) => {
   const viewer = await requireApprovedUser(req);
-  const [row] = await db.select({ optedOut: users.dmOptedOut }).from(users).where(eq(users.id, viewer.id));
-  res.json({ enabled: !row?.optedOut });
+  const [row] = await db.select({ optedOut: users.dmOptedOut, readReceipts: users.dmReadReceipts }).from(users).where(eq(users.id, viewer.id));
+  res.json({ enabled: !row?.optedOut, readReceipts: row?.readReceipts ?? true });
+});
+
+// Turning receipts off hides yours from others and theirs from you; it does not affect unread counts.
+router.put("/preferences/read-receipts", async (req, res) => {
+  const viewer = await requireUser(req);
+  const { enabled } = parseInput(z.strictObject({ enabled: z.boolean() }), req.body);
+  await db.update(users).set({ dmReadReceipts: enabled }).where(eq(users.id, viewer.id));
+  res.sendStatus(204);
 });
 
 router.put("/preferences", async (req, res) => {
@@ -251,25 +302,44 @@ router.get("/conversations", async (req, res) => {
   }).from(notifications).where(and(
     eq(notifications.recipientId, viewer.id), unreadMessageNotification,
   )).groupBy(notifications.conversationId).as("dm_unread");
-  const conversations = await db.select({
-    id: dmConversations.id, peer: userSelection, lastMessageAt: dmConversations.lastMessageAt, ...inviteFields,
+  const self = alias(dmMembers, "dm_self");
+  const direct = eq(dmConversations.kind, "direct");
+  const rows = await db.select({
+    id: dmConversations.id, kind: dmConversations.kind, name: dmConversations.name,
+    lastMessageAt: dmConversations.lastMessageAt, role: self.role,
+    invitedBy: sql<string | null>`case when ${direct} then ${dmConversations.invitedBy} else ${self.invitedBy} end`,
+    inviteStatus: sql<"pending" | "accepted" | "declined">`case when ${direct} then ${dmConversations.inviteStatus}::text else ${self.status}::text end`,
     unread: sql<number>`coalesce(${unreadByConversation.count}, 0)`,
-    requestSent: sql<number>`case when ${dmConversations.inviteStatus} = 'pending' and ${dmConversations.invitedBy} = ${viewer.id}
+    requestSent: sql<number>`case when ${direct} and ${dmConversations.inviteStatus} = 'pending' and ${dmConversations.invitedBy} = ${viewer.id}
       then (select count(*)::int from ${dmMessages} where ${dmMessages.conversationId} = ${dmConversations.id}
         and ${dmMessages.senderId} = ${viewer.id} and ${dmMessages.deletedAt} is null)
       else 0 end`,
   })
     .from(dmConversations)
-    .innerJoin(users, eq(users.id, sql`case when ${dmConversations.firstUserId} = ${viewer.id} then ${dmConversations.secondUserId} else ${dmConversations.firstUserId} end`))
+    .innerJoin(self, and(eq(self.conversationId, dmConversations.id), eq(self.userId, viewer.id), isNull(self.leftAt)))
     .leftJoin(unreadByConversation, eq(unreadByConversation.id, dmConversations.id))
-    .where(and(member(viewer.id), sql`${hiddenFor(viewer.id)} is null`, or(
-      and(eq(dmConversations.inviteStatus, "accepted"), isNotNull(dmConversations.lastMessageAt)),
-      and(eq(dmConversations.inviteStatus, "accepted"), isNotNull(dmConversations.invitedBy)),
-      and(eq(dmConversations.invitedBy, viewer.id), inArray(dmConversations.inviteStatus, ["pending", "declined"])),
-      and(isNotNull(dmConversations.invitedBy), sql`${dmConversations.invitedBy} <> ${viewer.id}`, isNotNull(dmConversations.lastMessageAt),
-        inArray(dmConversations.inviteStatus, ["pending", "declined"])),
+    .where(and(isNull(self.hiddenAt), or(
+      eq(dmConversations.kind, "group"),
+      and(direct, or(
+        and(eq(dmConversations.inviteStatus, "accepted"), isNotNull(dmConversations.lastMessageAt)),
+        and(eq(dmConversations.inviteStatus, "accepted"), isNotNull(dmConversations.invitedBy)),
+        and(eq(dmConversations.invitedBy, viewer.id), inArray(dmConversations.inviteStatus, ["pending", "declined"])),
+        and(isNotNull(dmConversations.invitedBy), sql`${dmConversations.invitedBy} <> ${viewer.id}`, isNotNull(dmConversations.lastMessageAt),
+          inArray(dmConversations.inviteStatus, ["pending", "declined"])),
+      )),
     )))
     .orderBy(sql`${dmConversations.lastMessageAt} desc nulls last`, desc(dmConversations.id));
+  const roster = rows.length ? await db.select({ conversationId: dmMembers.conversationId, role: dmMembers.role, status: dmMembers.status, user: userSelection })
+    .from(dmMembers).innerJoin(users, eq(users.id, dmMembers.userId))
+    .where(and(inArray(dmMembers.conversationId, rows.map(({ id }) => id)), isNull(dmMembers.leftAt)))
+    .orderBy(dmMembers.joinedAt, dmMembers.userId) : [];
+  const conversations = rows.flatMap((row) => {
+    const members = roster.filter(({ conversationId }) => conversationId === row.id)
+      .map(({ user, role, status }) => ({ ...user, role, status }));
+    const peer = row.kind === "direct" ? roster.find(({ conversationId, user }) => conversationId === row.id && user.id !== viewer.id)?.user : null;
+    if (row.kind === "direct" && !peer) return [];
+    return [{ ...row, peer: peer ?? null, members }];
+  });
   res.json({ conversations });
 });
 
@@ -278,21 +348,88 @@ router.get("/unread", async (req, res) => {
   const [row] = await db.select({
     unread: sql<number>`count(*) filter (where ${dmConversations.inviteStatus} <> 'declined'
       and not (${notifications.kind}::text = any(${users.mutedNotificationKinds})))::int`,
-    requests: sql<number>`count(distinct ${dmConversations.id}) filter (where ${dmConversations.inviteStatus} = 'pending')::int`,
+    requests: sql<number>`count(distinct ${dmConversations.id}) filter (where
+      (${dmConversations.kind} = 'direct' and ${dmConversations.inviteStatus} = 'pending') or
+      (${dmConversations.kind} = 'group' and ${dmMembers.status} = 'pending'))::int`,
   })
     .from(notifications)
     .innerJoin(dmConversations, eq(dmConversations.id, notifications.conversationId))
+    .innerJoin(dmMembers, and(eq(dmMembers.conversationId, dmConversations.id), eq(dmMembers.userId, notifications.recipientId), isNull(dmMembers.leftAt)))
     .innerJoin(users, eq(users.id, notifications.recipientId))
     .where(and(eq(notifications.recipientId, viewer.id), unreadMessageNotification));
   res.json({ unread: row?.unread ?? 0, requests: row?.requests ?? 0 });
 });
 
+// Looks up invitees by handle and rejects anyone the viewer can't start a chat with.
+async function readInvitees(viewerId: string, handles: string[]) {
+  const unique = [...new Set(handles)];
+  const rows = await db.select({ id: users.id, handle: users.handle, approvedAt: users.approvedAt, bannedAt: users.bannedAt })
+    .from(users).where(inArray(users.handle, unique));
+  // Keep the order people were picked in, so "created with Bob and Carol" reads the way it was chosen.
+  const found = unique.flatMap((handle) => rows.filter((row) => row.handle === handle));
+  if (found.length !== unique.length || found.some(({ approvedAt, bannedAt }) => !approvedAt || bannedAt))
+    throw new AuthError(404, "dm_user_not_found");
+  if (found.some(({ id }) => id === viewerId)) throw new AuthError(400, "dm_self");
+  for (const { id } of found) {
+    const blocks = await blockState(db, viewerId, id);
+    if (blocks.blocking || blocks.blockedBy) throw new AuthError(403, "dm_blocked");
+  }
+  return found.map(({ id }) => id);
+}
+
+function requireInviteesAvailable(accounts: Account[], inviteeIds: string[]) {
+  for (const id of inviteeIds) {
+    const account = accounts.find((row) => row.id === id);
+    if (!account?.approvedAt || account.bannedAt) throw new AuthError(404, "dm_user_not_found");
+    if (account.optedOut) throw new AuthError(403, "dm_recipient_opted_out");
+  }
+}
+
+async function inviteToGroup(tx: Transaction, conversationId: string, actorId: string, inviteeIds: string[], messageId: string) {
+  for (const recipientId of inviteeIds) {
+    await recordNotification(tx, { recipientId, actorId, kind: "dm_invite", conversationId, subject: messageId });
+  }
+}
+
+async function publishRoster(tx: Transaction, conversationId: string, userIds: Iterable<string>) {
+  for (const userId of new Set(userIds)) await publishDmChange(tx, userId, { type: "conversation", id: conversationId, roster: true });
+}
+
 router.post("/conversations", async (req, res) => {
   const viewer = await requireUser(req);
-  const { handle, deviceId } = parseInput(z.strictObject({
-    handle: z.string().toLowerCase().regex(/^[a-z0-9_]{3,32}$/),
-    deviceId: identifier,
-  }), req.body);
+  if (req.body && typeof req.body === "object" && "handles" in req.body) {
+    const { handles, name, deviceId } = parseInput(z.strictObject({
+      handles: z.array(handleInput).min(1).max(groupLimit - 1),
+      name: groupName.nullable().optional(),
+      deviceId: identifier,
+    }), req.body);
+    await requireDeviceAccess(req, viewer.id, deviceId, JSON.stringify(req.body));
+    const inviteeIds = await readInvitees(viewer.id, handles);
+    const id = await db.transaction(async (tx) => {
+      const accounts = await lockAccounts(tx, [viewer.id, ...inviteeIds]);
+      const self = accounts.find((row) => row.id === viewer.id);
+      if (!self?.approvedAt || self.bannedAt) throw new AuthError(403, "dm_conversation_unavailable");
+      if (self.optedOut) throw new AuthError(403, "dm_opted_out");
+      requireInviteesAvailable(accounts, inviteeIds);
+      requireActive(await readDevice(viewer.id, deviceId, tx));
+      const now = new Date();
+      const [conversation] = await tx.insert(dmConversations)
+        .values({ kind: "group", name: name ?? null, createdBy: viewer.id, lastMessageAt: now })
+        .returning({ id: dmConversations.id });
+      const conversationId = conversation!.id;
+      await tx.insert(dmMembers).values([
+        { conversationId, userId: viewer.id, role: "owner" as const, status: "accepted" as const },
+        ...inviteeIds.map((userId) => ({ conversationId, userId, status: "pending" as const, invitedBy: viewer.id })),
+      ]);
+      const messageId = await insertSystemMessage(tx, conversationId, deviceId, { type: "created", actorId: viewer.id, targetIds: inviteeIds, name: name ?? null });
+      await inviteToGroup(tx, conversationId, viewer.id, inviteeIds, messageId);
+      await publishRoster(tx, conversationId, [viewer.id, ...inviteeIds]);
+      return conversationId;
+    });
+    res.json({ id, peerId: null });
+    return;
+  }
+  const { handle, deviceId } = parseInput(z.strictObject({ handle: handleInput, deviceId: identifier }), req.body);
   await requireDeviceAccess(req, viewer.id, deviceId, handle);
   const peer = await db.query.users.findFirst({ where: eq(users.handle, handle) });
   if (!peer || !peer.approvedAt || peer.bannedAt) throw new AuthError(404, "dm_user_not_found");
@@ -308,18 +445,21 @@ router.post("/conversations", async (req, res) => {
       .values({ firstUserId, secondUserId, invitedBy: viewer.id, inviteStatus: "pending" })
       .onConflictDoNothing({ target: [dmConversations.firstUserId, dmConversations.secondUserId] })
       .returning({ id: dmConversations.id });
-    if (inserted) return inserted;
+    if (inserted) {
+      await tx.insert(dmMembers).values([
+        { conversationId: inserted.id, userId: firstUserId, invitedBy: viewer.id },
+        { conversationId: inserted.id, userId: secondUserId, invitedBy: viewer.id },
+      ]);
+      return inserted;
+    }
     const existing = await tx.query.dmConversations.findFirst({
       where: and(eq(dmConversations.firstUserId, firstUserId), eq(dmConversations.secondUserId, secondUserId)),
     });
     if (existing) {
-      const hidden = existing.firstUserId === viewer.id ? existing.firstHiddenAt : existing.secondHiddenAt;
-      if (hidden) {
-        await tx.update(dmConversations)
-          .set(existing.firstUserId === viewer.id ? { firstHiddenAt: null } : { secondHiddenAt: null })
-          .where(eq(dmConversations.id, existing.id));
-        await publishDmChange(tx, viewer.id, { type: "conversation", id: existing.id, roster: true });
-      }
+      const [shown] = await tx.update(dmMembers).set({ hiddenAt: null }).where(and(
+        eq(dmMembers.conversationId, existing.id), eq(dmMembers.userId, viewer.id), isNotNull(dmMembers.hiddenAt),
+      )).returning({ userId: dmMembers.userId });
+      if (shown) await publishDmChange(tx, viewer.id, { type: "conversation", id: existing.id, roster: true });
     }
     return existing;
   });
@@ -329,24 +469,63 @@ router.post("/conversations", async (req, res) => {
 
 router.get("/conversations/:id", async (req, res) => {
   const { conversation, viewer } = await readContext(req);
-  const ids = participants(conversation);
+  const ids = conversation.ids;
+  // People who left keep their name and keys here so their earlier messages still open; they get no new ones.
+  const former = await db.select(userSelection).from(dmMembers).innerJoin(users, eq(users.id, dmMembers.userId))
+    .where(and(eq(dmMembers.conversationId, conversation.id), isNotNull(dmMembers.leftAt)));
   const [accounts, devices, [sent]] = await Promise.all([
-    db.select({ ...userSelection, optedOut: users.dmOptedOut }).from(users).where(inArray(users.id, ids)),
-    db.select(publicDevice).from(dmDevices).where(and(inArray(dmDevices.userId, ids), certified)),
-    conversation.inviteStatus === "pending"
+    db.select({ ...userSelection, optedOut: users.dmOptedOut, approvedAt: users.approvedAt, bannedAt: users.bannedAt })
+      .from(users).where(inArray(users.id, ids)),
+    db.select(publicDevice).from(dmDevices).where(and(inArray(dmDevices.userId, [...ids, ...former.map(({ id }) => id)]), certified)),
+    conversation.kind === "direct" && conversation.inviteStatus === "pending"
       ? db.select({ value: sql<number>`count(*)::int` }).from(dmMessages).where(and(
         eq(dmMessages.conversationId, conversation.id), eq(dmMessages.senderId, conversation.invitedBy ?? viewer.id), isNull(dmMessages.deletedAt),
       ))
       : [],
   ]);
+  const members = conversation.members.flatMap(({ userId, role, status, joinedSequence }) => {
+    const account = accounts.find(({ id }) => id === userId);
+    if (!account) return [];
+    const { optedOut, approvedAt, bannedAt, ...user } = account;
+    // Whether sends must include this member's devices; groups skip members who can't receive.
+    const receives = conversation.kind === "direct" || (!!approvedAt && !bannedAt && !optedOut);
+    return [{ ...user, role, status, joinedSequence: String(joinedSequence), receives }];
+  });
   res.json({
-    members: accounts.map(({ optedOut: _optedOut, ...user }) => user),
-    devices, invitedBy: conversation.invitedBy, inviteStatus: conversation.inviteStatus,
+    kind: conversation.kind, name: conversation.name,
+    members, former, devices, ...inviteOf(conversation, viewer.id),
     selfOptedOut: accounts.some(({ id, optedOut }) => id === viewer.id && optedOut),
-    peerOptedOut: accounts.some(({ id, optedOut }) => id !== viewer.id && optedOut),
+    peerOptedOut: conversation.kind === "direct" && accounts.some(({ id, optedOut }) => id !== viewer.id && optedOut),
     requestSent: sent?.value ?? 0,
   });
 });
+
+// Leaving hands ownership to a random member who has joined (anyone left if no one has), and deletes an empty group.
+async function leaveGroup(tx: Transaction, conversation: Loaded, userId: string, deviceId: string) {
+  const now = new Date();
+  await tx.update(dmMembers).set({ leftAt: now, role: "member" })
+    .where(and(eq(dmMembers.conversationId, conversation.id), eq(dmMembers.userId, userId)));
+  await tx.update(notifications).set({ readAt: now }).where(and(
+    eq(notifications.recipientId, userId), eq(notifications.conversationId, conversation.id), isNull(notifications.readAt),
+  ));
+  const remaining = conversation.members.filter((row) => row.userId !== userId);
+  if (!remaining.length) {
+    await tx.delete(dmConversations).where(eq(dmConversations.id, conversation.id));
+    await publishDmChange(tx, userId, { type: "conversation", id: conversation.id, roster: true });
+    return;
+  }
+  // Groups can have several owners; a new one is drawn only when the last owner leaves.
+  if (conversation.members.find((row) => row.userId === userId)?.role === "owner" && !remaining.some(({ role }) => role === "owner")) {
+    const joined = remaining.filter(({ status }) => status === "accepted");
+    const pool = joined.length ? joined : remaining;
+    const heir = pool[randomInt(pool.length)]!;
+    await tx.update(dmMembers).set({ role: "owner" })
+      .where(and(eq(dmMembers.conversationId, conversation.id), eq(dmMembers.userId, heir.userId)));
+  }
+  await insertSystemMessage(tx, conversation.id, deviceId, { type: "left", actorId: userId });
+  await tx.update(dmConversations).set({ lastMessageAt: now }).where(eq(dmConversations.id, conversation.id));
+  await publishRoster(tx, conversation.id, conversation.ids);
+}
 
 router.post("/conversations/:id/invite", async (req, res) => {
   const viewer = await requireUser(req);
@@ -356,11 +535,27 @@ router.post("/conversations/:id/invite", async (req, res) => {
   }), req.body);
   await requireDeviceAccess(req, viewer.id, deviceId, response);
   const conversation = await readConversation(viewer.id, id);
+  if (conversation.kind === "group") {
+    await db.transaction(async (tx) => {
+      const current = await lockConversation(tx, viewer.id, id);
+      requireActive(await readDevice(viewer.id, deviceId, tx));
+      if (current.self.status !== "pending") {
+        if (response === "accepted") return;
+        throw new AuthError(409, "dm_invite_already_answered");
+      }
+      if (response === "declined") return leaveGroup(tx, current, viewer.id, deviceId);
+      await tx.update(dmMembers).set({ status: "accepted" })
+        .where(and(eq(dmMembers.conversationId, id), eq(dmMembers.userId, viewer.id)));
+      await publishRoster(tx, id, current.ids);
+    });
+    res.sendStatus(204);
+    return;
+  }
   if (!conversation.invitedBy || conversation.invitedBy === viewer.id)
     throw new AuthError(403, "dm_invite_recipient_required");
 
   await db.transaction(async (tx) => {
-    requireAvailableAccounts(await lockAccounts(tx, participants(conversation)), viewer.id);
+    requireAvailableAccounts(await lockAccounts(tx, conversation.ids), viewer.id);
     requireActive(await readDevice(viewer.id, deviceId, tx));
     const [updated] = await tx.update(dmConversations).set({ inviteStatus: response })
       .where(and(eq(dmConversations.id, id), eq(dmConversations.inviteStatus, "pending")))
@@ -374,11 +569,7 @@ router.post("/conversations/:id/invite", async (req, res) => {
         eq(notifications.recipientId, viewer.id), eq(notifications.conversationId, id), isNull(notifications.readAt),
       ));
     }
-    if (updated) {
-      for (const userId of participants(conversation)) {
-        await publishDmChange(tx, userId, { type: "conversation", id, roster: true });
-      }
-    }
+    if (updated) await publishRoster(tx, id, conversation.ids);
   });
   res.sendStatus(204);
 });
@@ -389,17 +580,16 @@ router.post("/conversations/:id/unblock", async (req, res) => {
   const { deviceId } = parseInput(z.strictObject({ deviceId: identifier }), req.body);
   await requireDeviceAccess(req, viewer.id, deviceId, "unblock");
   const conversation = await readConversation(viewer.id, id);
+  if (conversation.kind !== "direct") throw new AuthError(400, "invalid_dm_request");
   if (!conversation.invitedBy || conversation.invitedBy === viewer.id)
     throw new AuthError(403, "dm_block_owner_required");
   await db.transaction(async (tx) => {
-    requireAvailableAccounts(await lockAccounts(tx, participants(conversation)), viewer.id);
+    requireAvailableAccounts(await lockAccounts(tx, conversation.ids), viewer.id);
     requireActive(await readDevice(viewer.id, deviceId, tx));
     const [updated] = await tx.update(dmConversations).set({ inviteStatus: "accepted" })
       .where(and(eq(dmConversations.id, id), eq(dmConversations.inviteStatus, "declined")))
       .returning({ id: dmConversations.id });
-    if (updated) {
-      for (const userId of participants(conversation)) await publishDmChange(tx, userId, { type: "conversation", id, roster: true });
-    }
+    if (updated) await publishRoster(tx, id, conversation.ids);
   });
   res.sendStatus(204);
 });
@@ -411,11 +601,111 @@ router.post("/conversations/:id/close", async (req, res) => {
   await requireDeviceAccess(req, viewer.id, deviceId, "close");
   const conversation = await readConversation(viewer.id, id);
   await db.transaction(async (tx) => {
-    await lockAccounts(tx, participants(conversation));
-    await tx.update(dmConversations)
-      .set(conversation.firstUserId === viewer.id ? { firstHiddenAt: new Date() } : { secondHiddenAt: new Date() })
-      .where(eq(dmConversations.id, id));
+    await lockAccounts(tx, conversation.ids);
+    await tx.update(dmMembers).set({ hiddenAt: new Date() })
+      .where(and(eq(dmMembers.conversationId, id), eq(dmMembers.userId, viewer.id)));
     await publishDmChange(tx, viewer.id, { type: "conversation", id, roster: true });
+  });
+  res.sendStatus(204);
+});
+
+// Group management requests are signed over their exact JSON body.
+async function readManagement<T extends z.ZodType<{ deviceId: string }>>(req: Request, schema: T) {
+  const viewer = await requireUser(req);
+  const id = parseInput(identifier, req.params.id);
+  const input = parseInput(schema, req.body) as z.infer<T>;
+  await requireDeviceAccess(req, viewer.id, input.deviceId, JSON.stringify(req.body));
+  return { viewer, id, input };
+}
+
+router.put("/conversations/:id", async (req, res) => {
+  const { viewer, id, input } = await readManagement(req, z.strictObject({ deviceId: identifier, name: groupName.nullable() }));
+  await db.transaction(async (tx) => {
+    const conversation = await lockConversation(tx, viewer.id, id);
+    requireManager(conversation);
+    if (conversation.name === input.name) return;
+    await tx.update(dmConversations).set({ name: input.name, lastMessageAt: new Date() }).where(eq(dmConversations.id, id));
+    await insertSystemMessage(tx, id, input.deviceId, { type: "renamed", actorId: viewer.id, name: input.name });
+    await publishRoster(tx, id, conversation.ids);
+  });
+  res.sendStatus(204);
+});
+
+router.post("/conversations/:id/members", async (req, res) => {
+  const { viewer, id, input } = await readManagement(req, z.strictObject({
+    deviceId: identifier, handles: z.array(handleInput).min(1).max(groupLimit - 1),
+  }));
+  const inviteeIds = await readInvitees(viewer.id, input.handles);
+  await db.transaction(async (tx) => {
+    const conversation = await lockConversation(tx, viewer.id, id);
+    requireManager(conversation);
+    const added = inviteeIds.filter((userId) => !conversation.ids.includes(userId));
+    if (!added.length) return;
+    if (conversation.ids.length + added.length > groupLimit) throw new AuthError(409, "dm_group_limit");
+    requireInviteesAvailable(await lockAccounts(tx, added), added);
+    const joinedSequence = await latestSequence(tx, id);
+    const now = new Date();
+    for (const userId of added) {
+      const values = { role: "member" as const, status: "pending" as const, invitedBy: viewer.id, joinedAt: now, joinedSequence, hiddenAt: null, leftAt: null };
+      await tx.insert(dmMembers).values({ conversationId: id, userId, ...values })
+        .onConflictDoUpdate({ target: [dmMembers.conversationId, dmMembers.userId], set: values });
+    }
+    const messageId = await insertSystemMessage(tx, id, input.deviceId, { type: "added", actorId: viewer.id, targetIds: added });
+    await tx.update(dmConversations).set({ lastMessageAt: now }).where(eq(dmConversations.id, id));
+    await inviteToGroup(tx, id, viewer.id, added, messageId);
+    await publishRoster(tx, id, [...conversation.ids, ...added]);
+  });
+  res.sendStatus(204);
+});
+
+router.delete("/conversations/:id/members/:userId", async (req, res) => {
+  const { viewer, id, input } = await readManagement(req, z.strictObject({ deviceId: identifier }));
+  const targetId = parseInput(identifier, req.params.userId);
+  if (targetId === viewer.id) throw new AuthError(400, "invalid_dm_request");
+  await db.transaction(async (tx) => {
+    const conversation = await lockConversation(tx, viewer.id, id);
+    requireManager(conversation);
+    const target = conversation.members.find(({ userId }) => userId === targetId);
+    if (!target) throw new AuthError(404, "dm_member_not_found");
+    // Owners are equals: none can remove another.
+    if (target.role !== "member") throw new AuthError(403, "dm_group_forbidden");
+    const now = new Date();
+    await tx.update(dmMembers).set({ leftAt: now, role: "member" })
+      .where(and(eq(dmMembers.conversationId, id), eq(dmMembers.userId, targetId)));
+    await tx.update(notifications).set({ readAt: now }).where(and(
+      eq(notifications.recipientId, targetId), eq(notifications.conversationId, id), isNull(notifications.readAt),
+    ));
+    await insertSystemMessage(tx, id, input.deviceId, { type: "removed", actorId: viewer.id, targetIds: [targetId] });
+    await tx.update(dmConversations).set({ lastMessageAt: now }).where(eq(dmConversations.id, id));
+    await publishRoster(tx, id, conversation.ids);
+  });
+  res.sendStatus(204);
+});
+
+router.put("/conversations/:id/members/:userId/role", async (req, res) => {
+  const { viewer, id, input } = await readManagement(req, z.strictObject({ deviceId: identifier, role: z.literal("owner") }));
+  const targetId = parseInput(identifier, req.params.userId);
+  await db.transaction(async (tx) => {
+    const conversation = await lockConversation(tx, viewer.id, id);
+    requireManager(conversation);
+    const target = conversation.members.find(({ userId }) => userId === targetId);
+    if (!target) throw new AuthError(404, "dm_member_not_found");
+    // Making someone an owner is one-way; owners can't demote each other.
+    if (target.role === "owner") return;
+    await tx.update(dmMembers).set({ role: input.role })
+      .where(and(eq(dmMembers.conversationId, id), eq(dmMembers.userId, targetId)));
+    await insertSystemMessage(tx, id, input.deviceId, { type: "promoted", actorId: viewer.id, targetIds: [targetId] });
+    await publishRoster(tx, id, conversation.ids);
+  });
+  res.sendStatus(204);
+});
+
+router.post("/conversations/:id/leave", async (req, res) => {
+  const { viewer, id, input } = await readManagement(req, z.strictObject({ deviceId: identifier }));
+  await db.transaction(async (tx) => {
+    const conversation = await lockConversation(tx, viewer.id, id);
+    requireGroup(conversation);
+    await leaveGroup(tx, conversation, viewer.id, input.deviceId);
   });
   res.sendStatus(204);
 });
@@ -427,11 +717,21 @@ const messageQuery = z.strictObject({ device: identifier, before: cursor.optiona
 
 function messageSelection(deviceId: string) {
   return {
-    id: dmMessages.id, senderId: dmMessages.senderId, senderDeviceId: dmMessages.senderDeviceId,
+    id: dmMessages.id, kind: dmMessages.kind, system: dmMessages.system,
+    senderId: dmMessages.senderId, senderDeviceId: dmMessages.senderDeviceId,
     version: dmMessages.version, iv: dmMessages.iv, ciphertext: dmMessages.ciphertext, signature: dmMessages.signature,
-    envelope: sql<string>`(${dmMessages.envelopes} ->> ${deviceId}::text)`,
+    envelope: sql<string | null>`(${dmMessages.envelopes} ->> ${deviceId}::text)`,
     sequence: dmMessages.sequence, createdAt: dmMessages.createdAt, editedAt: dmMessages.editedAt,
   };
+}
+
+// A device sees messages encrypted for it plus the group's plaintext system events, from when its owner joined.
+function visibleTo(conversation: Loaded, deviceId: string) {
+  return and(
+    eq(dmMessages.conversationId, conversation.id), isNull(dmMessages.deletedAt),
+    gt(dmMessages.sequence, conversation.self.joinedSequence),
+    or(sql`${messageSelection(deviceId).envelope} is not null`, eq(dmMessages.kind, "system")),
+  );
 }
 
 type Selected = { id: string; sequence: bigint };
@@ -446,21 +746,35 @@ function byMessage<T extends { messageId: string }>(rows: T[]) {
   return grouped;
 }
 
-async function withReactions<T extends Selected>(messages: T[]) {
+async function readsReceipts(userId: string) {
+  const [row] = await db.select({ enabled: users.dmReadReceipts }).from(users).where(eq(users.id, userId));
+  return row?.enabled ?? true;
+}
+
+// Receipts are reciprocal: only viewers who share theirs see them, and only from readers who share theirs.
+async function withReactions<T extends Selected>(messages: T[], viewerId: string) {
   if (!messages.length) return [];
   const ids = messages.map(({ id }) => id);
-  const [reactions, votes] = await Promise.all([
+  const [reactions, votes, receipts] = await Promise.all([
     db.select({ messageId: dmReactions.messageId, userId: dmReactions.userId, emoji: dmReactions.emoji })
       .from(dmReactions).where(inArray(dmReactions.messageId, ids)),
     db.select({ messageId: dmPollVotes.messageId, userId: dmPollVotes.userId, option: dmPollVotes.option })
       .from(dmPollVotes).where(inArray(dmPollVotes.messageId, ids)),
+    readsReceipts(viewerId).then((enabled) => enabled
+      ? db.select({ messageId: dmReceipts.messageId, userId: dmReceipts.userId, readAt: dmReceipts.readAt })
+        .from(dmReceipts).innerJoin(users, eq(users.id, dmReceipts.userId))
+        .where(and(inArray(dmReceipts.messageId, ids), eq(users.dmReadReceipts, true)))
+        .orderBy(dmReceipts.readAt)
+      : []),
   ]);
   const reactionsByMessage = byMessage(reactions);
   const votesByMessage = byMessage(votes);
+  const receiptsByMessage = byMessage(receipts);
   return messages.map((message) => ({
     ...message, sequence: String(message.sequence),
     reactions: reactionsByMessage.get(message.id) ?? [],
     votes: votesByMessage.get(message.id) ?? [],
+    readBy: receiptsByMessage.get(message.id) ?? [],
   }));
 }
 
@@ -493,37 +807,36 @@ router.get("/notification-previews/:id", async (req, res) => {
     return;
   }
   const { conversationId, message, author } = event;
-  await readConversation(viewer.id, conversationId);
+  const conversation = await readConversation(viewer.id, conversationId);
   const devices = await db.select(publicDevice).from(dmDevices)
     .where(and(inArray(dmDevices.userId, [viewer.id, message.senderId]), certified, currentDevices));
-  res.json({ conversationId, author, devices, message: { ...message, sequence: String(message.sequence) } });
+  res.json({ conversationId, group: conversation.kind === "group", author, devices, message: { ...message, sequence: String(message.sequence) } });
 });
 
 router.get("/conversations/:id/messages", async (req, res) => {
   const { before, after } = parseInput(messageQuery, req.query);
-  const { conversation, device } = await readContext(req);
+  const { conversation, device, viewer } = await readContext(req);
   const selection = messageSelection(device.id);
   const limit = 40;
   const messages = await db.select(selection).from(dmMessages).where(and(
-    eq(dmMessages.conversationId, conversation.id), sql`${selection.envelope} is not null`, isNull(dmMessages.deletedAt),
+    visibleTo(conversation, device.id),
     before !== undefined ? lt(dmMessages.sequence, before) : undefined,
     after !== undefined ? gt(dmMessages.sequence, after) : undefined,
   )).orderBy(after === undefined ? desc(dmMessages.sequence) : asc(dmMessages.sequence)).limit(limit + 1);
   const page = messages.slice(0, limit);
   if (after === undefined) page.reverse();
-  res.json({ messages: await withReactions(page), more: messages.length > limit });
+  res.json({ messages: await withReactions(page, viewer.id), more: messages.length > limit });
 });
 
 router.get("/conversations/:id/messages/:messageId", async (req, res) => {
   const { messageId } = parseInput(messageParams, req.params);
-  const { conversation, device } = await readContext(req);
+  const { conversation, device, viewer } = await readContext(req);
   const selection = messageSelection(device.id);
   const [message] = await db.select(selection).from(dmMessages).where(and(
-    eq(dmMessages.id, messageId), eq(dmMessages.conversationId, conversation.id),
-    sql`${selection.envelope} is not null`, isNull(dmMessages.deletedAt),
+    eq(dmMessages.id, messageId), visibleTo(conversation, device.id),
   ));
   if (!message) throw new AuthError(404, "dm_message_not_found");
-  res.json({ message: (await withReactions([message]))[0] });
+  res.json({ message: (await withReactions([message], viewer.id))[0] });
 });
 
 router.put("/conversations/:id/read", async (req, res) => {
@@ -534,32 +847,78 @@ router.put("/conversations/:id/read", async (req, res) => {
   }), req.body);
   const device = await requireDeviceAccess(req, viewer.id, deviceId, JSON.stringify(messageIds));
   const conversation = await readConversation(viewer.id, id);
-  const delivered = db.select({ subject: sql`${dmMessages.id}::text` }).from(dmMessages).where(and(
-    eq(dmMessages.conversationId, id), inArray(dmMessages.id, messageIds),
-    sql`${messageSelection(device.id).envelope} is not null`,
+  const delivered = await db.select({ id: dmMessages.id, senderId: dmMessages.senderId, sequence: dmMessages.sequence })
+    .from(dmMessages).where(and(visibleTo(conversation, device.id), inArray(dmMessages.id, messageIds)));
+  if (!delivered.length) {
+    res.sendStatus(204);
+    return;
+  }
+  // System events have no envelope to show on screen, so reading past one counts as reading it.
+  const newest = delivered.reduce((max, { sequence }) => sequence > max ? sequence : max, 0n);
+  const systemIds = db.select({ subject: sql`${dmMessages.id}::text` }).from(dmMessages).where(and(
+    eq(dmMessages.conversationId, id), eq(dmMessages.kind, "system"), lte(dmMessages.sequence, newest),
   ));
   await db.transaction(async (tx) => {
     await lockAccounts(tx, [viewer.id]);
     requireActive(await readDevice(viewer.id, device.id, tx));
-    const updated = await tx.update(notifications).set({ readAt: new Date() }).where(and(
+    const now = new Date();
+    const updated = await tx.update(notifications).set({ readAt: now }).where(and(
       eq(notifications.recipientId, viewer.id), eq(notifications.conversationId, conversation.id),
       inArray(notifications.kind, ["dm_message", "dm_invite"]), isNull(notifications.readAt),
-      inArray(notifications.subject, delivered),
+      or(inArray(notifications.subject, delivered.map((message) => message.id)), inArray(notifications.subject, systemIds)),
     )).returning({ id: notifications.id });
     if (updated.length) await publishDmChange(tx, viewer.id, { type: "conversation", id: conversation.id, roster: false, read: true });
+    const others = delivered.filter(({ senderId }) => senderId !== viewer.id);
+    const receipts = others.length ? await tx.insert(dmReceipts)
+      .values(others.map((message) => ({ messageId: message.id, userId: viewer.id, readAt: now })))
+      .onConflictDoNothing().returning({ messageId: dmReceipts.messageId }) : [];
+    if (receipts.length && await readsReceipts(viewer.id)) {
+      for (const userId of conversation.ids) {
+        if (userId !== viewer.id) await publishDmChange(tx, userId, { type: "conversation", id: conversation.id, roster: false, receipts: true });
+      }
+    }
   });
   res.sendStatus(204);
 });
+
+// Envelopes must cover exactly the current devices of every member who can receive.
+async function recipientDevices(tx: Transaction, conversation: Loaded, accounts: Account[], viewerId: string) {
+  const ids = availableRecipients(conversation, accounts, viewerId);
+  const devices = (await tx.select().from(dmDevices).where(and(inArray(dmDevices.userId, ids), certified, currentDevices))).filter(isActive);
+  return { ids, devices };
+}
+
+function requireEnvelopes(input: { envelopes: Record<string, string> }, devices: Device[]) {
+  if (Object.keys(input.envelopes).length !== devices.length || devices.some((device) => !Object.hasOwn(input.envelopes, device.id)))
+    throw new AuthError(409, "dm_device_roster_changed");
+}
+
+// Direct chats keep invites and blocks on the pair; group members can post once they have accepted.
+async function requireCanPost(tx: Transaction, conversation: Loaded, viewerId: string) {
+  if (conversation.kind === "group") {
+    if (conversation.self.status !== "accepted") throw new AuthError(409, "dm_invite_required");
+    return;
+  }
+  if (conversation.inviteStatus === "declined") throw new AuthError(403, "dm_blocked");
+  const blocks = await blockState(tx, viewerId, peerOf(conversation, viewerId));
+  if (blocks.blocking || blocks.blockedBy) throw new AuthError(403, "dm_blocked");
+  if (conversation.inviteStatus === "pending") {
+    if (conversation.invitedBy !== viewerId) throw new AuthError(409, "dm_invite_required");
+    const [sent] = await tx.select({ value: sql<number>`count(*)::int` }).from(dmMessages)
+      .where(and(eq(dmMessages.conversationId, conversation.id), eq(dmMessages.senderId, viewerId), isNull(dmMessages.deletedAt)));
+    if ((sent?.value ?? 0) >= requestLimit) throw new AuthError(409, "dm_request_limit");
+  } else if (conversation.inviteStatus !== "accepted") throw new AuthError(409, "dm_invite_required");
+}
 
 router.post("/conversations/:id/messages", async (req, res) => {
   const viewer = await requireUser(req);
   const id = parseInput(identifier, req.params.id);
   const input = parseInput(messageInput, req.body);
-  const conversation = await readConversation(viewer.id, id);
-  const ids = participants(conversation);
+  await readConversation(viewer.id, id);
 
   await db.transaction(async (tx) => {
-    const accounts = await lockAccounts(tx, ids);
+    const conversation = await lockConversation(tx, viewer.id, id);
+    const accounts = await lockAccounts(tx, conversation.ids);
     const previous = await tx.query.dmMessages.findFirst({
       columns: { conversationId: true, senderId: true, senderDeviceId: true },
       where: eq(dmMessages.id, input.id),
@@ -571,27 +930,16 @@ router.post("/conversations/:id/messages", async (req, res) => {
         throw new AuthError(403, "invalid_dm_signature");
       return;
     }
-    requireAvailableAccounts(accounts, viewer.id);
-    const current = await tx.query.dmConversations.findFirst({ where: eq(dmConversations.id, id) });
-    if (current?.inviteStatus === "declined") throw new AuthError(403, "dm_blocked");
-    const blocks = await blockState(tx, viewer.id, peerOf(conversation, viewer.id));
-    if (blocks.blocking || blocks.blockedBy) throw new AuthError(403, "dm_blocked");
-    if (current?.inviteStatus === "pending") {
-      if (current.invitedBy !== viewer.id) throw new AuthError(409, "dm_invite_required");
-      const [sent] = await tx.select({ value: sql<number>`count(*)::int` }).from(dmMessages)
-        .where(and(eq(dmMessages.conversationId, id), eq(dmMessages.senderId, viewer.id), isNull(dmMessages.deletedAt)));
-      if ((sent?.value ?? 0) >= requestLimit) throw new AuthError(409, "dm_request_limit");
-    } else if (current?.inviteStatus !== "accepted") throw new AuthError(409, "dm_invite_required");
-    const devices = (await tx.select().from(dmDevices).where(and(inArray(dmDevices.userId, ids), certified, currentDevices))).filter(isActive);
+    const { ids, devices } = await recipientDevices(tx, conversation, accounts, viewer.id);
+    await requireCanPost(tx, conversation, viewer.id);
     const sender = devices.find((device) => device.id === input.senderDeviceId && device.userId === viewer.id);
     requireActive(sender);
     if (!validSignature(sender.signingKey, messageProof(id, viewer.id, input), input.signature))
       throw new AuthError(403, "invalid_dm_signature");
     if (previous) throw new AuthError(409, "dm_message_id_used");
-    if (ids.some((userId) => !devices.some((device) => device.userId === userId)))
+    if (conversation.kind === "direct" && ids.some((userId) => !devices.some((device) => device.userId === userId)))
       throw new AuthError(409, "dm_recipient_not_enrolled");
-    if (Object.keys(input.envelopes).length !== devices.length || devices.some((device) => !Object.hasOwn(input.envelopes, device.id)))
-      throw new AuthError(409, "dm_device_roster_changed");
+    requireEnvelopes(input, devices);
     const now = new Date();
     const { attachmentId, ...fields } = input;
     const inserted = await tx.insert(dmMessages).values({ ...fields, conversationId: id, senderId: viewer.id, createdAt: now })
@@ -607,14 +955,17 @@ router.post("/conversations/:id/messages", async (req, res) => {
       // The staged upload's pending deletion is cancelled once a message owns it.
       await tx.delete(mediaDeletions).where(eq(mediaDeletions.key, linked.objectKey));
     }
-    await tx.update(dmConversations).set({ lastMessageAt: now, firstHiddenAt: null, secondHiddenAt: null }).where(eq(dmConversations.id, id));
-    const recipientId = peerOf(conversation, viewer.id);
-    const pendingInvite = current.inviteStatus === "pending";
-    await recordNotification(tx, {
-      recipientId, actorId: viewer.id, kind: pendingInvite ? "dm_invite" : "dm_message",
-      conversationId: id, subject: input.id,
-    }, { push: !pendingInvite || !current.lastMessageAt });
-    for (const userId of ids) await publishDmChange(tx, userId, { type: "conversation", id, roster: false });
+    await tx.update(dmConversations).set({ lastMessageAt: now }).where(eq(dmConversations.id, id));
+    await tx.update(dmMembers).set({ hiddenAt: null }).where(and(eq(dmMembers.conversationId, id), isNull(dmMembers.leftAt)));
+    for (const recipient of conversation.members) {
+      if (recipient.userId === viewer.id || !ids.includes(recipient.userId)) continue;
+      const pendingInvite = conversation.kind === "direct" ? conversation.inviteStatus === "pending" : recipient.status === "pending";
+      await recordNotification(tx, {
+        recipientId: recipient.userId, actorId: viewer.id, kind: pendingInvite ? "dm_invite" : "dm_message",
+        conversationId: id, subject: input.id,
+      }, { push: conversation.kind === "direct" ? !pendingInvite || !conversation.lastMessageAt : !pendingInvite });
+    }
+    for (const userId of conversation.ids) await publishDmChange(tx, userId, { type: "conversation", id, roster: false });
   });
   res.sendStatus(204);
 });
@@ -624,26 +975,23 @@ router.put("/conversations/:id/messages/:messageId", async (req, res) => {
   const { id, messageId } = parseInput(messageParams, req.params);
   const input = parseInput(messageInput, req.body);
   if (input.id !== messageId) throw new AuthError(400, "invalid_dm_request");
-  const conversation = await readConversation(viewer.id, id);
-  const ids = participants(conversation);
+  await readConversation(viewer.id, id);
 
   await db.transaction(async (tx) => {
-    requireAvailableAccounts(await lockAccounts(tx, ids), viewer.id);
-    const current = await tx.query.dmConversations.findFirst({ where: eq(dmConversations.id, id) });
-    if (current?.inviteStatus === "declined") throw new AuthError(403, "dm_blocked");
+    const conversation = await lockConversation(tx, viewer.id, id);
+    const { devices } = await recipientDevices(tx, conversation, await lockAccounts(tx, conversation.ids), viewer.id);
+    if (conversation.kind === "direct" && conversation.inviteStatus === "declined") throw new AuthError(403, "dm_blocked");
     const previous = await tx.query.dmMessages.findFirst({ where: and(eq(dmMessages.id, messageId), eq(dmMessages.conversationId, id)) });
-    if (!previous || previous.deletedAt) throw new AuthError(404, "dm_message_not_found");
+    if (!previous || previous.deletedAt || previous.kind !== "user") throw new AuthError(404, "dm_message_not_found");
     if (previous.senderId !== viewer.id) throw new AuthError(403, "dm_message_owner_required");
-    const devices = (await tx.select().from(dmDevices).where(and(inArray(dmDevices.userId, ids), certified, currentDevices))).filter(isActive);
     const sender = devices.find((device) => device.id === input.senderDeviceId && device.userId === viewer.id);
     requireActive(sender);
     if (!validSignature(sender.signingKey, messageProof(id, viewer.id, input), input.signature))
       throw new AuthError(403, "invalid_dm_signature");
-    if (Object.keys(input.envelopes).length !== devices.length || devices.some((device) => !Object.hasOwn(input.envelopes, device.id)))
-      throw new AuthError(409, "dm_device_roster_changed");
+    requireEnvelopes(input, devices);
     const { id: _id, attachmentId: _attachment, ...fields } = input;
     await tx.update(dmMessages).set({ ...fields, editedAt: new Date() }).where(eq(dmMessages.id, messageId));
-    for (const userId of ids) await publishDmChange(tx, userId, { type: "conversation", id, roster: false, message: messageId });
+    for (const userId of conversation.ids) await publishDmChange(tx, userId, { type: "conversation", id, roster: false, message: messageId });
   });
   res.sendStatus(204);
 });
@@ -652,16 +1000,25 @@ router.delete("/conversations/:id/messages/:messageId", async (req, res) => {
   const viewer = await requireUser(req);
   const { id, messageId } = parseInput(messageParams, req.params);
   const conversation = await readConversation(viewer.id, id);
-  const ids = participants(conversation);
+  const ids = conversation.ids;
   await db.transaction(async (tx) => {
     await lockAccounts(tx, ids);
-    if (await eraseDmMessage(tx, id, messageId, ids, viewer.id)) return;
     const existing = await tx.query.dmMessages.findFirst({ where: and(eq(dmMessages.id, messageId), eq(dmMessages.conversationId, id)) });
     if (!existing) throw new AuthError(404, "dm_message_not_found");
+    if (existing.kind !== "user") throw new AuthError(403, "dm_message_owner_required");
+    if (await eraseDmMessage(tx, id, messageId, ids, viewer.id)) return;
     if (existing.senderId !== viewer.id) throw new AuthError(403, "dm_message_owner_required");
   });
   res.sendStatus(204);
 });
+
+// Reactions and votes need an accepted chat and a live user message.
+async function readInteraction(tx: Transaction, conversation: Loaded, viewerId: string, messageId: string) {
+  availableRecipients(conversation, await lockAccounts(tx, conversation.ids), viewerId);
+  if (inviteOf(conversation, viewerId).inviteStatus !== "accepted") throw new AuthError(409, "dm_invite_required");
+  const message = await tx.query.dmMessages.findFirst({ where: and(eq(dmMessages.id, messageId), eq(dmMessages.conversationId, conversation.id)) });
+  if (!message || message.deletedAt || message.kind !== "user") throw new AuthError(404, "dm_message_not_found");
+}
 
 router.put("/conversations/:id/messages/:messageId/reaction", async (req, res) => {
   const viewer = await requireUser(req);
@@ -669,20 +1026,15 @@ router.put("/conversations/:id/messages/:messageId/reaction", async (req, res) =
   const { emoji } = parseInput(z.strictObject({ emoji: z.string().max(64).nullable() }), req.body);
   if (emoji !== null && !validReaction(emoji)) throw new AuthError(400, "invalid_dm_reaction");
   const conversation = await readConversation(viewer.id, id);
-  const ids = participants(conversation);
   await db.transaction(async (tx) => {
-    requireAvailableAccounts(await lockAccounts(tx, ids), viewer.id);
-    const current = await tx.query.dmConversations.findFirst({ where: eq(dmConversations.id, id) });
-    if (current?.inviteStatus !== "accepted") throw new AuthError(409, "dm_invite_required");
-    const message = await tx.query.dmMessages.findFirst({ where: and(eq(dmMessages.id, messageId), eq(dmMessages.conversationId, id)) });
-    if (!message || message.deletedAt) throw new AuthError(404, "dm_message_not_found");
+    await readInteraction(tx, conversation, viewer.id, messageId);
     if (emoji === null) {
       await tx.delete(dmReactions).where(and(eq(dmReactions.messageId, messageId), eq(dmReactions.userId, viewer.id)));
     } else {
       await tx.insert(dmReactions).values({ messageId, userId: viewer.id, emoji })
         .onConflictDoUpdate({ target: [dmReactions.messageId, dmReactions.userId], set: { emoji, createdAt: new Date() } });
     }
-    for (const userId of ids) await publishDmChange(tx, userId, { type: "conversation", id, roster: false, message: messageId });
+    for (const userId of conversation.ids) await publishDmChange(tx, userId, { type: "conversation", id, roster: false, message: messageId });
   });
   res.sendStatus(204);
 });
@@ -692,20 +1044,15 @@ router.put("/conversations/:id/messages/:messageId/vote", async (req, res) => {
   const { id, messageId } = parseInput(messageParams, req.params);
   const { option } = parseInput(z.strictObject({ option: z.number().int().min(0).max(9).nullable() }), req.body);
   const conversation = await readConversation(viewer.id, id);
-  const ids = participants(conversation);
   await db.transaction(async (tx) => {
-    requireAvailableAccounts(await lockAccounts(tx, ids), viewer.id);
-    const current = await tx.query.dmConversations.findFirst({ where: eq(dmConversations.id, id) });
-    if (current?.inviteStatus !== "accepted") throw new AuthError(409, "dm_invite_required");
-    const message = await tx.query.dmMessages.findFirst({ where: and(eq(dmMessages.id, messageId), eq(dmMessages.conversationId, id)) });
-    if (!message || message.deletedAt) throw new AuthError(404, "dm_message_not_found");
+    await readInteraction(tx, conversation, viewer.id, messageId);
     if (option === null) {
       await tx.delete(dmPollVotes).where(and(eq(dmPollVotes.messageId, messageId), eq(dmPollVotes.userId, viewer.id)));
     } else {
       await tx.insert(dmPollVotes).values({ messageId, userId: viewer.id, option })
         .onConflictDoUpdate({ target: [dmPollVotes.messageId, dmPollVotes.userId], set: { option, createdAt: new Date() } });
     }
-    for (const userId of ids) await publishDmChange(tx, userId, { type: "conversation", id, roster: false, message: messageId });
+    for (const userId of conversation.ids) await publishDmChange(tx, userId, { type: "conversation", id, roster: false, message: messageId });
   });
   res.sendStatus(204);
 });
@@ -761,12 +1108,13 @@ router.post("/conversations/:id/attachments", express.raw({ type: "application/o
   const data = req.body;
   if (!Buffer.isBuffer(data) || data.length < 29) throw new AuthError(400, "invalid_dm_request");
   requireAvatarStorage();
-  const conversation = await readConversation(viewer.id, id);
+  await readConversation(viewer.id, id);
   const admit = async (tx: Transaction) => {
-    requireAvailableAccounts(await lockAccounts(tx, participants(conversation)), viewer.id);
-    const current = await tx.query.dmConversations.findFirst({ where: eq(dmConversations.id, id) });
-    if (current?.inviteStatus === "declined") throw new AuthError(403, "dm_blocked");
-    if (current?.inviteStatus === "pending" && current.invitedBy !== viewer.id) throw new AuthError(409, "dm_invite_required");
+    const current = await readConversation(viewer.id, id, tx);
+    availableRecipients(current, await lockAccounts(tx, current.ids), viewer.id);
+    const { invitedBy, inviteStatus } = inviteOf(current, viewer.id);
+    if (inviteStatus === "declined") throw new AuthError(403, "dm_blocked");
+    if (inviteStatus === "pending" && (current.kind === "group" || invitedBy !== viewer.id)) throw new AuthError(409, "dm_invite_required");
     await tx.delete(dmAttachments).where(and(isNull(dmAttachments.messageId), lt(dmAttachments.createdAt, unsent())));
     const [pendingCount] = await tx.select({ value: sql<number>`count(*)::int` }).from(dmAttachments)
       .where(and(eq(dmAttachments.uploaderId, viewer.id), isNull(dmAttachments.messageId)));
