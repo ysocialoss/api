@@ -4,10 +4,9 @@ import { WebSocket, WebSocketServer } from "ws";
 import { cookie } from "./auth/request.ts";
 import { readSession } from "./auth/session.ts";
 import { env } from "./config.ts";
-import { and, eq, or } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "./db/index.ts";
-import { dmConversations } from "./db/schema.ts";
 import { dmEvent, publishTyping } from "./dm-events.ts";
 
 const clientFrame = z.strictObject({ type: z.literal("typing"), id: z.uuid() });
@@ -29,7 +28,7 @@ function safeJson(text: string): unknown {
 export function attachDmSocket(server: Server) {
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024, perMessageDeflate: false });
   const accounts = new Map<string, Set<WebSocket>>();
-  const connections = new Map<WebSocket, { alive: boolean; expires: number; typingAt: number; typing: Map<string, string | null> }>();
+  const connections = new Map<WebSocket, { alive: boolean; expires: number; typingAt: number; typing: Map<string, string[]> }>();
   const upgrades = new Set<Duplex>();
   let listening = false;
 
@@ -58,7 +57,7 @@ export function attachDmSocket(server: Server) {
       if (!listening || connections.size >= env.LIVE_MAX_STREAMS || account.size >= MAX_ACCOUNT_CONNECTIONS)
         return reject(socket, "503 Service Unavailable");
       sockets.handleUpgrade(request, socket, head, (client) => {
-        const state = { alive: true, expires: Date.now() + SESSION_RECHECK_MS, typingAt: 0, typing: new Map<string, string | null>() };
+        const state = { alive: true, expires: Date.now() + SESSION_RECHECK_MS, typingAt: 0, typing: new Map<string, string[]>() };
         connections.set(client, state);
         account.add(client);
         accounts.set(user.id, account);
@@ -87,19 +86,21 @@ export function attachDmSocket(server: Server) {
     }
   }
 
-  async function typing(userId: string, conversationId: string, state: { typing: Map<string, string | null> }) {
+  // Typing goes to every other member who can see the chat: both people in an accepted direct chat, accepted group members.
+  async function typing(userId: string, conversationId: string, state: { typing: Map<string, string[]> }) {
     try {
-      let peerId = state.typing.get(conversationId);
-      if (peerId === undefined) {
-        const [conversation] = await db.select().from(dmConversations).where(and(
-          eq(dmConversations.id, conversationId),
-          or(eq(dmConversations.firstUserId, userId), eq(dmConversations.secondUserId, userId)),
-          eq(dmConversations.inviteStatus, "accepted"),
-        ));
-        peerId = conversation ? (conversation.firstUserId === userId ? conversation.secondUserId : conversation.firstUserId) : null;
-        if (state.typing.size < 64) state.typing.set(conversationId, peerId);
+      let recipients = state.typing.get(conversationId);
+      if (recipients === undefined) {
+        const rows = await db.execute<{ user_id: string }>(sql`select other.user_id from dm_members mine
+          join dm_conversations c on c.id = mine.conversation_id
+          join dm_members other on other.conversation_id = c.id and other.user_id <> mine.user_id and other.left_at is null
+          where c.id = ${conversationId}::uuid and mine.user_id = ${userId}::uuid and mine.left_at is null
+            and mine.status = 'accepted' and other.status = 'accepted'
+            and (c.kind = 'group' or c.invite_status = 'accepted')`);
+        recipients = rows.rows.map(({ user_id }) => user_id);
+        if (state.typing.size < 64) state.typing.set(conversationId, recipients);
       }
-      if (peerId) await publishTyping(db, peerId, conversationId, userId);
+      for (const recipientId of recipients) await publishTyping(db, recipientId, conversationId, userId);
     } catch {}
   }
 
@@ -125,6 +126,7 @@ export function attachDmSocket(server: Server) {
         const { userId, change } = dmEvent.parse(JSON.parse(payload));
         const frame = JSON.stringify(change);
         for (const client of accounts.get(userId) ?? []) {
+          if (change.type === "conversation" && change.roster) connections.get(client)?.typing.delete(change.id);
           if (client.bufferedAmount > 64 * 1024) client.terminate();
           else if (client.readyState === WebSocket.OPEN) client.send(frame);
         }
