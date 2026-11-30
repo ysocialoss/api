@@ -70,3 +70,20 @@ test("hiding content keeps the push summary and omits text and attachment previe
     assert.equal(hidden.url, "/posts/post");
   }
 });
+
+test("likes and reposts of a reply say reply instead of post", () => {
+  const input = {
+    notification: { id: "notification", conversationId: null, postId: "post", recipientId: "recipient" },
+    actor: { displayName: "Alice", handle: "alice", avatarUrl: null },
+    content: null,
+    hideContent: false,
+    hasGif: false,
+    hasVoice: false,
+  };
+  const body = (kind, onReply) => pushNotificationContent({ ...input, notification: { ...input.notification, kind }, onReply }).body;
+  assert.equal(body("like", false), "Alice liked your post");
+  assert.equal(body("like", true), "Alice liked your reply");
+  assert.equal(body("repost", true), "Alice reposted your reply");
+  assert.equal(body("friends_repost", true), "Alice reposted your reply to friends");
+  assert.equal(body("follow", true), "Alice followed you");
+});
