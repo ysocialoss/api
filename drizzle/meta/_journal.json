@@ -631,6 +631,13 @@
       "when": 1795800800000,
       "tag": "0089_dm_device_recovery",
       "breakpoints": true
+    },
+    {
+      "idx": 90,
+      "version": "7",
+      "when": 1795800900000,
+      "tag": "0090_invite_revocation",
+      "breakpoints": true
     }
   ]
 }

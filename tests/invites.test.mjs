@@ -91,7 +91,11 @@ test("invites respect the allowance, are redeemed once and approve the new user"
     const revoke = await call(inviter.token, `/api/invites/${thirdInvite.id}`, "DELETE");
     assert.equal(revoke.status, 204);
     assert.equal((await call(inviter.token, `/api/invites/${thirdInvite.id}`, "DELETE")).status, 404);
-    assert.equal((await call(inviter.token, "/api/invites", "POST")).status, 201);
+    assert.equal((await call(inviter.token, "/api/invites", "POST")).status, 409);
+    assert.equal((await (await fetch(`${base}/api/invites/${thirdInvite.code}`)).json()).valid, false);
+    assert.equal((await call(waiting.token, "/api/invites/redeem", "POST", { code: thirdInvite.code })).status, 400);
+    const revokedRow = (await (await call(inviter.token, "/api/invites")).json()).invites.find((invite) => invite.id === thirdInvite.id);
+    assert.equal(revokedRow.status, "revoked");
 
     const publicCheck = await (await fetch(`${base}/api/invites/${first.code}`)).json();
     assert.equal(publicCheck.valid, true);
@@ -111,11 +115,18 @@ test("invites respect the allowance, are redeemed once and approve the new user"
     const afterUse = await (await call(inviter.token, "/api/invites")).json();
     const used = afterUse.invites.find((invite) => invite.id === first.id);
     assert.equal(used.redeemedBy.handle, "waiting");
+    assert.equal(used.status, "redeemed");
     assert.equal((await call(inviter.token, `/api/invites/${first.id}`, "DELETE")).status, 404);
 
     await query("UPDATE invites SET expires_at = now() - interval '1 day' WHERE inviter_id = $1 AND redeemed_at IS NULL", [inviter.id]);
     const expired = await (await call(inviter.token, "/api/invites")).json();
-    assert.equal(expired.invites.length, 1);
+    assert.deepEqual(expired.invites.map((invite) => invite.status).sort(), ["expired", "redeemed", "revoked"]);
+    assert.equal(expired.used, 3);
+    assert.equal(expired.remaining, 0);
+    const expiredRow = expired.invites.find((invite) => invite.status === "expired");
+    assert.equal((await call(inviter.token, `/api/invites/${expiredRow.id}`, "DELETE")).status, 404);
+    assert.equal((await call(inviter.token, "/api/invites", "POST")).status, 409);
+    await query("UPDATE users SET invite_allowance = 4 WHERE id = $1", [inviter.id]);
     assert.equal((await call(inviter.token, "/api/invites", "POST")).status, 201);
 
     async function onboarding(username, pendingCode) {
@@ -177,6 +188,7 @@ test("invites respect the allowance, are redeemed once and approve the new user"
     const { rows: [logged] } = await query("SELECT count(*)::int AS n FROM moderation_activity WHERE action = 'setInviteAllowance'");
     assert.equal(logged.n, 2);
 
+    await query("UPDATE users SET invite_allowance = 20 WHERE id = $1", [inviter.id]);
     const selfInvite = await (await call(inviter.token, "/api/invites", "POST")).json();
     await query("UPDATE users SET approved_at = NULL WHERE id = $1", [inviter.id]);
     assert.equal(

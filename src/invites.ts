@@ -16,22 +16,26 @@ export const inviteCodePattern = /^[A-Za-z0-9_-]{16,64}$/;
 
 export const effectiveInviteAllowance = (override: number | null) => override ?? env.INVITES_PER_USER;
 
-const stillCounts = (now: Date) => or(sql`${invites.redeemedAt} is not null`, gt(invites.expiresAt, now));
-
-export async function inviteUsage(database: Pick<typeof db, "select">, userId: string, now = new Date()) {
+export async function inviteUsage(database: Pick<typeof db, "select">, userId: string) {
   const [{ used }] = await database.select({ used: count() }).from(invites)
-    .where(and(eq(invites.inviterId, userId), stillCounts(now)));
+    .where(eq(invites.inviterId, userId));
   return used;
 }
 
 export async function redeemInvite(tx: Transaction, code: string, userId: string) {
   const now = new Date();
   const [invite] = await tx.select({ id: invites.id, inviterId: invites.inviterId }).from(invites)
-    .where(and(eq(invites.code, code), isNull(invites.redeemedBy), isNull(invites.redeemedAt), gt(invites.expiresAt, now)))
+    .where(and(eq(invites.code, code), isNull(invites.redeemedBy), isNull(invites.redeemedAt), isNull(invites.revokedAt), gt(invites.expiresAt, now)))
     .for("update");
   if (!invite || invite.inviterId === userId) return false;
   await tx.update(invites).set({ redeemedBy: userId, redeemedAt: now }).where(eq(invites.id, invite.id));
   return true;
+}
+
+function inviteStatus(invite: { redeemedAt: Date | null; revokedAt: Date | null; expiresAt: Date }, now: Date) {
+  if (invite.redeemedAt) return "redeemed";
+  if (invite.revokedAt) return "revoked";
+  return invite.expiresAt > now ? "open" : "expired";
 }
 
 const router = Router();
@@ -49,10 +53,11 @@ router.get("/", async (req, res) => {
       createdAt: invites.createdAt,
       expiresAt: invites.expiresAt,
       redeemedAt: invites.redeemedAt,
+      revokedAt: invites.revokedAt,
       redeemedHandle: users.handle,
       redeemedName: users.displayName,
     }).from(invites).leftJoin(users, eq(users.id, invites.redeemedBy))
-      .where(and(eq(invites.inviterId, viewer.id), stillCounts(now)))
+      .where(eq(invites.inviterId, viewer.id))
       .orderBy(desc(invites.createdAt), desc(invites.id)),
   ]);
   const allowance = effectiveInviteAllowance(row?.allowance ?? null);
@@ -66,6 +71,7 @@ router.get("/", async (req, res) => {
       createdAt: invite.createdAt.toISOString(),
       expiresAt: invite.expiresAt.toISOString(),
       redeemedAt: invite.redeemedAt?.toISOString() ?? null,
+      status: inviteStatus(invite, now),
       redeemedBy: invite.redeemedAt
         ? { handle: invite.redeemedHandle, displayName: invite.redeemedName }
         : null,
@@ -94,6 +100,7 @@ router.post("/", async (req, res) => {
     createdAt: created.createdAt.toISOString(),
     expiresAt: created.expiresAt.toISOString(),
     redeemedAt: null,
+    status: "open",
     redeemedBy: null,
   });
 });
@@ -102,8 +109,11 @@ router.delete("/:id", async (req, res) => {
   const viewer = await requireUser(req);
   const id = z.uuid().safeParse(req.params.id);
   if (!id.success) throw new AuthError(404, "invite_not_found");
-  const removed = await db.delete(invites)
-    .where(and(eq(invites.id, id.data), eq(invites.inviterId, viewer.id), isNull(invites.redeemedAt)))
+  const removed = await db.update(invites).set({ revokedAt: new Date() })
+    .where(and(
+      eq(invites.id, id.data), eq(invites.inviterId, viewer.id),
+      isNull(invites.redeemedAt), isNull(invites.revokedAt), gt(invites.expiresAt, new Date()),
+    ))
     .returning({ id: invites.id });
   if (!removed.length) throw new AuthError(404, "invite_not_found");
   res.sendStatus(204);
@@ -137,7 +147,7 @@ router.get("/:code", async (req, res) => {
   const [invite] = await db.select({ handle: users.handle, displayName: users.displayName }).from(invites)
     .innerJoin(users, eq(users.id, invites.inviterId))
     .where(and(
-      eq(invites.code, code.data), isNull(invites.redeemedAt), gt(invites.expiresAt, new Date()), isNull(users.bannedAt),
+      eq(invites.code, code.data), isNull(invites.redeemedAt), isNull(invites.revokedAt), gt(invites.expiresAt, new Date()), isNull(users.bannedAt),
     ));
   res.json(invite ? { valid: true, inviter: invite } : { valid: false, inviter: null });
 });
