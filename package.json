@@ -15,7 +15,8 @@
     "test:avatars": "node --test tests/avatars.test.mjs",
     "test:health": "node --test tests/health.test.mjs",
     "storage:prune": "node scripts/prune-avatars.ts",
-    "storage:move-post-images": "node scripts/move-post-images-to-r2.ts"
+    "storage:move-post-images": "node scripts/move-post-images-to-r2.ts",
+    "storage:backfill-image-meta": "node scripts/backfill-image-meta.ts"
   },
   "keywords": [],
   "author": "",
