@@ -11,7 +11,7 @@ import { activeMembers, insertSystemMessage, latestSequence, memberOf } from "./
 import { discardStagedUpload, stageMediaUpload } from "./storage/media-lifecycle.ts";
 import { getAvatar, requireAvatarStorage } from "./storage/r2.ts";
 import {
-  backfillLimit, deviceAction, deviceApproval, deviceLimit, envelopeBatch, envelopeBinding, deviceRevocation, directoryLimit, identifier,
+  backfillLimit, deviceAction, deviceApproval, deviceLimit, deviceUpdate, envelopeBatch, envelopeBinding, deviceRevocation, directoryLimit, identifier,
   messageInput, messageProof, newDevice, parseInput, pendingLifetime, validDeviceAccess, validDeviceKeys, validSignature,
 } from "./dm-protocol.ts";
 import { userSelection } from "./user-data.ts";
@@ -191,7 +191,7 @@ router.put("/preferences", async (req, res) => {
 
 router.get("/devices", async (req, res) => {
   const viewer = await requireApprovedUser(req);
-  const devices = await db.select({ ...publicDevice, label: dmDevices.label, createdAt: dmDevices.createdAt })
+  const devices = await db.select({ ...publicDevice, label: dmDevices.label, kind: dmDevices.kind, createdAt: dmDevices.createdAt })
     .from(dmDevices).where(and(ownDevices(viewer.id), currentDevices, or(certified, and(pending, gt(dmDevices.createdAt, expiryCutoff())))))
     .orderBy(asc(dmDevices.createdAt));
   res.json({ devices });
@@ -223,6 +223,28 @@ router.post("/devices", async (req, res) => {
     if (!inserted.length) throw new AuthError(409, "invalid_dm_device_key");
     if (!devices.length) await publishDmDeviceChange(tx, viewer.id);
     else await publishDmChange(tx, viewer.id, { type: "devices" });
+  });
+  res.sendStatus(204);
+});
+
+router.patch("/devices/:id", async (req, res) => {
+  const viewer = await requireUser(req);
+  const targetId = parseInput(identifier, req.params.id);
+  const input = parseInput(deviceUpdate, req.body);
+  await requireDeviceAccess(req, viewer.id, input.deviceId, JSON.stringify(req.body));
+  await db.transaction(async (tx) => {
+    await lockAccounts(tx, [viewer.id]);
+    const actor = await readDevice(viewer.id, input.deviceId, tx);
+    requireActive(actor);
+    const target = await readDevice(viewer.id, targetId, tx);
+    if (!target || target.revokedAt) throw new AuthError(404, "dm_device_not_found");
+    const changes = {
+      ...(input.label !== undefined && input.label !== target.label ? { label: input.label } : {}),
+      ...(input.kind !== undefined && input.kind !== target.kind ? { kind: input.kind } : {}),
+    };
+    if (!Object.keys(changes).length) return;
+    await tx.update(dmDevices).set(changes).where(eq(dmDevices.id, target.id));
+    await publishDmDeviceChange(tx, viewer.id);
   });
   res.sendStatus(204);
 });

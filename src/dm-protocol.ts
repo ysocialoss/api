@@ -15,13 +15,18 @@ const base64 = (max: number, bytes?: number) => z.string().min(1).max(max).refin
   return decoded.toString("base64") === value && (bytes === undefined || decoded.length === bytes);
 });
 const signature = base64(88, 64);
+export const deviceKind = z.enum(["phone", "tablet", "desktop"]);
+export const deviceLabel = z.string().trim().min(1).max(60);
 export const newDevice = z.strictObject({
   id: identifier,
-  label: z.string().trim().min(1).max(60),
+  label: deviceLabel,
+  kind: deviceKind.optional(),
   encryptionKey: base64(400, 294),
   signingKey: base64(124, 91),
   proof: signature,
 });
+export const deviceUpdate = z.strictObject({ deviceId: identifier, label: deviceLabel.optional(), kind: deviceKind.optional() })
+  .refine(({ label, kind }) => label !== undefined || kind !== undefined);
 export const deviceAction = z.strictObject({ actorId: identifier, signature });
 export const messageInput = z.strictObject({
   id: identifier,

@@ -23,6 +23,9 @@ export function makeDevice(userId) {
         signature: signature(["ysocial.dm.approve", 1, id, userId, target.id, target.registration.encryptionKey, target.registration.signingKey]),
       };
     },
+    revocation(target, userId) {
+      return signature(["ysocial.dm.revoke", 1, id, userId, target.id]);
+    },
     access(method, path, binding = "") {
       const timestamp = String(Date.now());
       return {
