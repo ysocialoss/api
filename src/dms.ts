@@ -11,7 +11,7 @@ import { activeMembers, insertSystemMessage, latestSequence, memberOf } from "./
 import { discardStagedUpload, stageMediaUpload } from "./storage/media-lifecycle.ts";
 import { getAvatar, requireAvatarStorage } from "./storage/r2.ts";
 import {
-  deviceAction, deviceApproval, deviceLimit, deviceRevocation, directoryLimit, identifier,
+  backfillLimit, deviceAction, deviceApproval, deviceLimit, envelopeBatch, envelopeBinding, deviceRevocation, directoryLimit, identifier,
   messageInput, messageProof, newDevice, parseInput, pendingLifetime, validDeviceAccess, validDeviceKeys, validSignature,
 } from "./dm-protocol.ts";
 import { userSelection } from "./user-data.ts";
@@ -256,6 +256,71 @@ router.post("/devices/reset", async (req, res) => {
     await publishDmDeviceChange(tx, viewer.id);
   });
   res.sendStatus(204);
+});
+
+const backfillQuery = z.strictObject({
+  device: identifier,
+  after: z.string().regex(/^[1-9][0-9]{0,18}$/).transform((value) => BigInt(value))
+    .refine((value) => value <= 9_223_372_036_854_775_807n).optional(),
+});
+
+router.get("/devices/:targetId/backfill", async (req, res) => {
+  const viewer = await requireApprovedUser(req);
+  const targetId = parseInput(identifier, req.params.targetId);
+  const { device: actorId, after } = parseInput(backfillQuery, req.query);
+  const actor = await requireDeviceAccess(req, viewer.id, actorId);
+  const target = await readDevice(viewer.id, targetId);
+  requireActive(target);
+  if (target.id === actor.id) throw new AuthError(400, "invalid_dm_request");
+  const rows = await db.select({
+    id: dmMessages.id, conversationId: dmMessages.conversationId, senderId: dmMessages.senderId,
+    senderDeviceId: dmMessages.senderDeviceId, version: dmMessages.version, sequence: dmMessages.sequence,
+    envelope: sql<string>`(${dmMessages.envelopes} ->> ${actor.id}::text)`,
+  }).from(dmMessages)
+    .innerJoin(dmMembers, and(
+      eq(dmMembers.conversationId, dmMessages.conversationId), eq(dmMembers.userId, viewer.id),
+      isNull(dmMembers.leftAt), gt(dmMessages.sequence, dmMembers.joinedSequence),
+    ))
+    .where(and(
+      eq(dmMessages.kind, "user"), isNull(dmMessages.deletedAt),
+      sql`jsonb_exists(${dmMessages.envelopes}, ${actor.id})`,
+      sql`not jsonb_exists(${dmMessages.envelopes}, ${target.id})`,
+      after !== undefined ? gt(dmMessages.sequence, after) : undefined,
+    ))
+    .orderBy(asc(dmMessages.sequence)).limit(backfillLimit + 1);
+  const page = rows.slice(0, backfillLimit);
+  res.json({
+    messages: page.map((row) => ({ ...row, sequence: String(row.sequence) })),
+    more: rows.length > backfillLimit,
+  });
+});
+
+router.post("/devices/:targetId/envelopes", async (req, res) => {
+  const viewer = await requireUser(req);
+  const targetId = parseInput(identifier, req.params.targetId);
+  const { deviceId, items } = parseInput(envelopeBatch, req.body);
+  await requireDeviceAccess(req, viewer.id, deviceId, envelopeBinding(items));
+  if (deviceId === targetId) throw new AuthError(400, "invalid_dm_request");
+  let stored = 0;
+  await db.transaction(async (tx) => {
+    await lockAccounts(tx, [viewer.id]);
+    const [actor, target] = await Promise.all([readDevice(viewer.id, deviceId, tx), readDevice(viewer.id, targetId, tx)]);
+    requireActive(actor);
+    requireActive(target);
+    for (const { messageId, envelope } of items) {
+      const result = await tx.execute(sql`
+        update dm_messages m set envelopes = m.envelopes || jsonb_build_object(${target.id}::text, ${envelope}::text)
+        where m.id = ${messageId} and m.kind = 'user' and m.deleted_at is null
+          and jsonb_exists(m.envelopes, ${actor.id}) and not jsonb_exists(m.envelopes, ${target.id})
+          and exists (
+            select 1 from dm_members dm where dm.conversation_id = m.conversation_id
+              and dm.user_id = ${viewer.id} and dm.left_at is null and m.sequence > dm.joined_sequence
+          )
+        returning m.id`);
+      stored += result.rows.length;
+    }
+  });
+  res.json({ stored });
 });
 
 router.post("/devices/:id/:action", async (req, res) => {
