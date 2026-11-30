@@ -41,6 +41,7 @@ import dataExport from "./data-export.ts";
 import gifMedia from "./gif-media.ts";
 import { userModeration } from "./moderation.ts";
 import { startRetention } from "./retention.ts";
+import { startImageMetadataBackfill } from "./storage/image-metadata-backfill.ts";
 import blocks from "./blocks.ts";
 import inviteRoutes from "./invites.ts";
 import auth from "./auth.ts";
@@ -171,6 +172,7 @@ if (import.meta.main) {
   let stopLiveEvents = () => {};
   let stopGithubRefresh = () => {};
   let stopRetention = () => {};
+  let stopImageBackfill = () => {};
   const stopMemoryMonitor = startMemoryMonitor();
   const server = app.listen(env.PORT, () =>
     console.info(`API listening on port ${env.PORT}`),
@@ -192,6 +194,7 @@ if (import.meta.main) {
       dmSocket.stop();
       stopGithubRefresh();
       stopRetention();
+      stopImageBackfill();
       stopMemoryMonitor();
       setTimeout(() => {
         server.close(() => { void pool.end(); });
@@ -287,6 +290,7 @@ if (import.meta.main) {
     stopLiveEvents = startLiveEvents(dmSocket);
     stopGithubRefresh = startGithubRefresh();
     stopRetention = startRetention();
+    if (env.R2) stopImageBackfill = startImageMetadataBackfill();
     startupReady = true;
   } catch (error) {
     if (!shutdown.signal.aborted) {
