@@ -443,10 +443,28 @@ export const posts = pgTable(
   ],
 );
 
+export type DraftGif = KlipyGif & { previewUrl: string; width?: number; height?: number };
+export type DraftPoll = { title: string; options: string[]; anonymous: boolean };
+
+export const postDrafts = pgTable("post_drafts", {
+  id: uuid().defaultRandom().primaryKey(),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  content: text().notNull().default(""),
+  gif: jsonb().$type<DraftGif>(),
+  poll: jsonb().$type<DraftPoll>(),
+  imageIds: uuid("image_ids").array().notNull().default(sql`'{}'::uuid[]`),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index("post_drafts_user_idx").on(table.userId, table.updatedAt.desc()),
+  index("post_drafts_updated_idx").on(table.updatedAt),
+]);
+
 export const postImages = pgTable("post_images", {
   id: uuid().defaultRandom().primaryKey(),
   uploaderId: uuid("uploader_id").notNull().references(() => users.id, { onDelete: "cascade" }),
   postId: uuid("post_id").references(() => posts.id, { onDelete: "cascade" }),
+  draftId: uuid("draft_id").references(() => postDrafts.id, { onDelete: "cascade" }),
   // Legacy rows and deployments without R2 keep bytes here; everything else lives in R2.
   data: dmBlob(),
   objectKey: text("object_key").unique(),
@@ -454,6 +472,7 @@ export const postImages = pgTable("post_images", {
 }, (table) => [
   check("post_images_one_image", sql`num_nonnulls(${table.data}, ${table.objectKey}) = 1`),
   index("post_images_post_idx").on(table.postId),
+  index("post_images_draft_idx").on(table.draftId).where(sql`${table.draftId} IS NOT NULL`),
   index("post_images_draft_uploader_idx").on(table.uploaderId).where(sql`${table.postId} IS NULL`),
   index("post_images_draft_expiry_idx").on(table.expiresAt).where(sql`${table.postId} IS NULL`),
 ]);
