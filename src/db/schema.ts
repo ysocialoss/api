@@ -1,7 +1,7 @@
 import type { BannerCrop } from "../storage/banner-crop.ts";
 import type { KlipyGif } from "../storage/klipy.ts";
 import type { PollDefinition } from "../poll-schema.ts";
-import type { ProfileBadge } from "../profile-badges.ts";
+import type { StoredBadge } from "../profile-badges.ts";
 import type { Voice } from "../storage/voice-selection.ts";
 import type { PaintDefinition } from "../paint-schema.ts";
 import { sql } from "drizzle-orm";
@@ -26,7 +26,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 
-export const userRole = pgEnum("user_role", ["admin", "moderator", "og", "user"]);
+export const userRole = pgEnum("user_role", ["admin", "moderator", "user"]);
 
 export const notificationKind = pgEnum("notification_kind", [
   "like",
@@ -61,7 +61,7 @@ export const users = pgTable(
   {
     id: uuid().defaultRandom().primaryKey(),
     role: userRole().notNull().default("user"),
-    badges: jsonb().$type<ProfileBadge[]>().notNull().default([]),
+    badges: jsonb().$type<StoredBadge[]>().notNull().default([]),
     approvedAt: timestamp("approved_at", { withTimezone: true, precision: 3 }),
     bannedAt: timestamp("banned_at", { withTimezone: true, precision: 3 }),
     banReason: text("ban_reason"),
