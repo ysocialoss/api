@@ -8,6 +8,33 @@ import { queueDeletion } from "./storage/media-lifecycle.ts";
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
+const clearedIdentity = () => ({
+  deletedAt: new Date(),
+  username: "",
+  displayName: "",
+  picture: null,
+  cnsStatus: "active",
+  cnsRestrictions: [],
+  cnsStatusReason: null,
+  cnsStatusAutomated: false,
+  cnsStatusSince: null,
+  cnsStatusExpiresAt: null,
+  cnsStatusUpdatedAt: null,
+  sessionVersion: sql`${authIdentities.sessionVersion} + 1`,
+});
+
+export async function endIdentitySessions(tx: Transaction, identityId: string) {
+  await tx.delete(authSessions).where(eq(authSessions.identityId, identityId));
+  await tx.update(authIdentities)
+    .set({ sessionVersion: sql`${authIdentities.sessionVersion} + 1` })
+    .where(eq(authIdentities.id, identityId));
+}
+
+export async function removeIdentity(tx: Transaction, identityId: string) {
+  await tx.delete(authSessions).where(eq(authSessions.identityId, identityId));
+  await tx.update(authIdentities).set(clearedIdentity()).where(eq(authIdentities.id, identityId));
+}
+
 async function publishChanges(tx: Transaction, rows: { id: string }[]) {
   for (let offset = 0; offset < rows.length; offset += MAX_CHANGED_IDS) {
     await publishLiveChange(tx, rows.slice(offset, offset + MAX_CHANGED_IDS).map(({ id }) => id));
@@ -62,10 +89,8 @@ export async function removeUser(tx: Transaction, user: {
   await tx.update(reports).set({ reporterHandle: "" }).where(eq(reports.reporterId, user.id));
   await tx.insert(deletedAccounts).values({ userId: user.id }).onConflictDoNothing();
   // A fresh CNS callback can reactivate the identity. Older sessions stay invalid.
-  await tx.update(authIdentities).set({
-    userId: null, deletedAt: new Date(), username: "", displayName: "", picture: null,
-    sessionVersion: sql`${authIdentities.sessionVersion} + 1`,
-  }).where(eq(authIdentities.userId, user.id));
+  await tx.update(authIdentities).set({ ...clearedIdentity(), userId: null })
+    .where(eq(authIdentities.userId, user.id));
   await tx.delete(users).where(eq(users.id, user.id));
 
   await publishChanges(tx, rows);
