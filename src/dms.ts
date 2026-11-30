@@ -191,7 +191,7 @@ router.put("/preferences", async (req, res) => {
 
 router.get("/devices", async (req, res) => {
   const viewer = await requireApprovedUser(req);
-  const devices = await db.select({ ...publicDevice, label: dmDevices.label, kind: dmDevices.kind, createdAt: dmDevices.createdAt })
+  const devices = await db.select({ ...publicDevice, label: dmDevices.label, kind: dmDevices.kind, recovery: dmDevices.recovery, createdAt: dmDevices.createdAt })
     .from(dmDevices).where(and(ownDevices(viewer.id), currentDevices, or(certified, and(pending, gt(dmDevices.createdAt, expiryCutoff())))))
     .orderBy(asc(dmDevices.createdAt));
   res.json({ devices });
@@ -216,6 +216,7 @@ router.post("/devices", async (req, res) => {
       if (existing.revokedAt || existing.generation !== account.generation) throw new AuthError(403, "dm_device_revoked");
       return;
     }
+    if (registration.recovery && !devices.length) throw new AuthError(400, "invalid_dm_request");
     if (devices.length >= directoryLimit || devices.filter((device) => !device.root && !device.approval).length >= deviceLimit)
       throw new AuthError(409, "dm_device_limit");
     const inserted = await tx.insert(dmDevices).values({ ...registration, root: devices.length === 0, generation: account.generation })
@@ -373,7 +374,8 @@ router.post("/devices/:id/:action", async (req, res) => {
     if (target.revokedAt || target.root) throw new AuthError(409, "dm_device_unavailable");
     if (target.approval) return;
     if (target.createdAt <= expiryCutoff()) throw new AuthError(409, "dm_device_unavailable");
-    if (devices.filter(isActive).length >= deviceLimit) throw new AuthError(409, "dm_device_limit");
+    if (!target.recovery && devices.filter((device) => isActive(device) && !device.recovery).length >= deviceLimit)
+      throw new AuthError(409, "dm_device_limit");
     await tx.update(dmDevices).set({ approvedBy: actor.id, approval: signature }).where(eq(dmDevices.id, target.id));
     await publishDmDeviceChange(tx, viewer.id);
   });

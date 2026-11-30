@@ -21,6 +21,7 @@ export const newDevice = z.strictObject({
   id: identifier,
   label: deviceLabel,
   kind: deviceKind.optional(),
+  recovery: z.boolean().optional(),
   encryptionKey: base64(400, 294),
   signingKey: base64(124, 91),
   proof: signature,

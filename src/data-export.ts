@@ -74,7 +74,7 @@ export async function collectExport(userId: string) {
       where d.user_id = ${id} order by d.created_at`),
     "dm_metadata.json": {
       note: "Direct messages are end-to-end encrypted. The server only holds ciphertext, so their content cannot be exported here. Only your devices hold the keys to read them.",
-      devices: await rows(sql`select id, label, root, created_at, revoked_at from dm_devices where user_id = ${id}`),
+      devices: await rows(sql`select id, label, kind, root, recovery, created_at, revoked_at from dm_devices where user_id = ${id}`),
       conversations: await rows(sql`
         select c.id, c.kind, c.name, c.invite_status, c.last_message_at, me.role, me.joined_at, me.left_at,
           (select coalesce(json_agg(u.handle order by u.handle), '[]'::json) from dm_members o
