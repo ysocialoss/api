@@ -610,6 +610,13 @@
       "when": 1795800500000,
       "tag": "0086_post_image_metadata",
       "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1795800600000,
+      "tag": "0087_invites",
+      "breakpoints": true
     }
   ]
 }

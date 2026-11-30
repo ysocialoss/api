@@ -32,6 +32,7 @@ export const env = z
       .refine((value) => ["http:", "https:"].includes(new URL(value).protocol))
       .transform((value) => new URL(value).origin)
       .optional(),
+    INVITES_PER_USER: z.coerce.number().int().min(0).max(1000).default(3),
     CNS_CLIENT_ID: z.string().min(1).default("ysocial"),
     CNS_DISCOVERY_URL: z
       .url()

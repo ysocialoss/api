@@ -63,6 +63,7 @@ export const users = pgTable(
     role: userRole().notNull().default("user"),
     badges: jsonb().$type<StoredBadge[]>().notNull().default([]),
     approvedAt: timestamp("approved_at", { withTimezone: true, precision: 3 }),
+    inviteAllowance: integer("invite_allowance"),
     bannedAt: timestamp("banned_at", { withTimezone: true, precision: 3 }),
     banReason: text("ban_reason"),
     sessionVersion: integer("session_version").notNull().default(0),
@@ -104,6 +105,7 @@ export const users = pgTable(
   (table) => [
     index("users_waitlist_idx").on(table.createdAt, table.id).where(sql`${table.approvedAt} is null`),
     check("users_handle_check", sql`${table.handle} ~ '^[a-z0-9_]{3,32}$'`),
+    check("users_invite_allowance_check", sql`${table.inviteAllowance} IS NULL OR ${table.inviteAllowance} >= 0`),
     check(
       "users_display_name_check",
       sql`char_length(${table.displayName}) <= 80`,
@@ -258,12 +260,25 @@ export const dmAttachments = pgTable("dm_attachments", {
   index("dm_attachments_message_idx").on(table.messageId),
 ]);
 
+export const invites = pgTable("invites", {
+  id: uuid().defaultRandom().primaryKey(),
+  code: text().notNull().unique("invites_code_unique"),
+  inviterId: uuid("inviter_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  redeemedBy: uuid("redeemed_by").unique("invites_redeemed_by_unique").references(() => users.id, { onDelete: "set null" }),
+  redeemedAt: timestamp("redeemed_at", { withTimezone: true }),
+}, (table) => [
+  index("invites_inviter_idx").on(table.inviterId),
+]);
+
 export const oauthTransactions = pgTable("oauth_transactions", {
   state: text().primaryKey(),
   browserHash: text("browser_hash").notNull(),
   admin: boolean().notNull().default(false),
   verifier: text().notNull(),
   nonce: text().notNull(),
+  inviteCode: text("invite_code"),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 });
 
@@ -359,6 +374,7 @@ export const authIdentities = pgTable(
       .defaultNow(),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     sessionVersion: integer("session_version").notNull().default(0),
+    pendingInviteCode: text("pending_invite_code"),
     lastSignInAt: timestamp("last_sign_in_at", { withTimezone: true }).notNull().defaultNow(),
     cnsStatus: text("cns_status").notNull().default("active"),
     cnsRestrictions: text("cns_restrictions").array().notNull().default(sql`'{}'::text[]`),
