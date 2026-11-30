@@ -252,7 +252,7 @@ test("staff sessions can read admin data and role changes take effect on the nex
     assert.deepEqual(options.presets.filter(({ rare }) => rare).map(({ key }) => key), ["moderator", "developer"]);
     const developerPreset = options.presets.find(({ key }) => key === "developer");
     assert.deepEqual(developerPreset, {
-      key: "developer", label: "Developer", icon: "terminal", tooltip: "Developed this", tone: "green", rare: true,
+      key: "developer", label: "Developer", tooltip: "Developed this", rare: true,
     });
     const icon = await fetch(base + "/api/profiles/badge-icons/bike");
     assert.equal(icon.status, 200);
@@ -267,8 +267,8 @@ test("staff sessions can read admin data and role changes take effect on the nex
     assert.equal(assigned.status, 200);
     const { badges: [badge] } = await assigned.json();
     assert.deepEqual({ ...badge, id: undefined }, {
-      id: undefined, key: "event-winner", label: "Event Winner", icon: "trophy",
-      tooltip: "Won a community event", tone: "violet", rare: false,
+      id: undefined, key: "event-winner", label: "Event Winner", icon: null,
+      tooltip: "Won a community event", rare: false,
     });
     assert.deepEqual((await changeBadge(add).then(response => response.json())).badges, [badge]);
     const decorated = await publicBadgeProfile("staff_test");
@@ -297,9 +297,9 @@ test("staff sessions can read admin data and role changes take effect on the nex
     const legacy = Array.from({ length: 8 }, (_, number) => ({ id: randomUUID(), icon: "bike", tooltip: "Badge " + (number + 1) }));
     await database.pool.query("UPDATE users SET badges = badges || $1::jsonb WHERE id = $2", [JSON.stringify(legacy), user.id]);
     const legacyProfile = await publicBadgeProfile("staff_test");
-    assert.deepEqual(legacyProfile.badges.slice(1, 3).map(({ key, label, icon, tone, rare }) => ({ key, label, icon, tone, rare })), [
-      { key: "custom", label: "Badge 1", icon: "bike", tone: "gray", rare: false },
-      { key: "custom", label: "Badge 2", icon: "bike", tone: "gray", rare: false },
+    assert.deepEqual(legacyProfile.badges.slice(1, 3).map(({ key, label, icon, rare }) => ({ key, label, icon, rare })), [
+      { key: "custom", label: "Badge 1", icon: "bike", rare: false },
+      { key: "custom", label: "Badge 2", icon: "bike", rare: false },
     ]);
     const finalAdds = [{ action: "add", key: "og" }, { action: "add", key: "bug-hunter" }];
     const results = await Promise.all(finalAdds.map((change) => changeBadge(change)));
@@ -325,7 +325,7 @@ test("staff sessions can read admin data and role changes take effect on the nex
     const bulkResult = await bulkAdded.json();
     assert.equal(bulkResult.skipped, 0);
     assert.deepEqual(bulkResult.users.map(({ id }) => id).sort(), [...bulkIds].sort());
-    assert.ok(bulkResult.users.every(({ badges }) => badges.length === 1 && badges[0].key === "og" && badges[0].tone === "amber"));
+    assert.ok(bulkResult.users.every(({ badges }) => badges.length === 1 && badges[0].key === "og"));
     assert.deepEqual(await bulkBadge({ ids: bulkIds, action: "add", key: "og" }).then(response => response.json()), { users: [], skipped: 0 });
     const bulkLimited = await bulkBadge({ ids: [user.id, bulkIds[0]], action: "add", key: "moderator" }).then(response => response.json());
     assert.equal(bulkLimited.skipped, 1);

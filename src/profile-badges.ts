@@ -9,22 +9,17 @@ const badgeIconNames = new Set(readdirSync(badgeIconDirectory)
   .map((file) => file.slice(0, -4))
   .sort());
 
-export const badgeTones = ["green", "blue", "amber", "red", "pink", "violet", "teal", "gray"] as const;
-export type BadgeTone = (typeof badgeTones)[number];
-
 export const badgePresets = [
-  { key: "moderator", label: "Moderator", icon: "shield-check", tooltip: "Helps keep ysocial safe", tone: "blue", rare: true },
-  { key: "developer", label: "Developer", icon: "terminal", tooltip: "Developed this", tone: "green", rare: true },
-  { key: "og", label: "OG", icon: "gem", tooltip: "Joined before the big migration", tone: "amber", rare: false },
-  { key: "bug-hunter", label: "Bug Hunter", icon: "bug", tooltip: "Helped find and report bugs", tone: "red", rare: false },
-  { key: "community-contributor", label: "Community Contributor", icon: "heart-handshake", tooltip: "Contributed to the community", tone: "pink", rare: false },
-  { key: "event-winner", label: "Event Winner", icon: "trophy", tooltip: "Won a community event", tone: "violet", rare: false },
+  { key: "moderator", label: "Moderator", tooltip: "Helps keep ysocial safe", rare: true },
+  { key: "developer", label: "Developer", tooltip: "Developed this", rare: true },
+  { key: "og", label: "OG", tooltip: "Joined before the big migration", rare: false },
+  { key: "bug-hunter", label: "Bug Hunter", tooltip: "Helped find and report bugs", rare: false },
+  { key: "community-contributor", label: "Community Contributor", tooltip: "Contributed to the community", rare: false },
+  { key: "event-winner", label: "Event Winner", tooltip: "Won a community event", rare: false },
 ] as const satisfies readonly {
   key: string;
   label: string;
-  icon: string;
   tooltip: string;
-  tone: BadgeTone;
   rare: boolean;
 }[];
 
@@ -40,9 +35,8 @@ export type ResolvedBadge = {
   id: string;
   key: BadgeKey | "custom";
   label: string;
-  icon: string;
+  icon: string | null;
   tooltip: string;
-  tone: BadgeTone;
   rare: boolean;
 };
 
@@ -51,7 +45,7 @@ const presetsByKey = new Map<string, (typeof badgePresets)[number]>(badgePresets
 export function resolveBadge(badge: StoredBadge): ResolvedBadge {
   if ("key" in badge) {
     const preset = presetsByKey.get(badge.key);
-    if (preset) return { id: badge.id, ...preset };
+    if (preset) return { id: badge.id, icon: null, ...preset };
   }
   const custom = badge as { icon?: string; tooltip?: string };
   return {
@@ -60,7 +54,7 @@ export function resolveBadge(badge: StoredBadge): ResolvedBadge {
     label: custom.tooltip ?? "Badge",
     icon: custom.icon ?? "badge",
     tooltip: custom.tooltip ?? "Badge",
-    tone: "gray",
+   
     rare: false,
   };
 }
