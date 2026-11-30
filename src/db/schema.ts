@@ -128,6 +128,7 @@ export const dmDevices = pgTable("dm_devices", {
   id: uuid().primaryKey(),
   userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
   label: text().notNull(),
+  kind: text().$type<"phone" | "tablet" | "desktop">(),
   encryptionKey: text("encryption_key").notNull(),
   signingKey: text("signing_key").notNull(),
   proof: text().notNull(),
@@ -142,6 +143,7 @@ export const dmDevices = pgTable("dm_devices", {
 }, (table) => [
   index("dm_devices_user_idx").on(table.userId),
   uniqueIndex("dm_devices_root_idx").on(table.userId, table.generation).where(sql`${table.root}`),
+  check("dm_devices_kind_check", sql`${table.kind} is null or ${table.kind} in ('phone', 'tablet', 'desktop')`),
   check("dm_devices_approval_check", sql`(${table.approvedBy} is null) = (${table.approval} is null) and (not ${table.root} or ${table.approvedBy} is null)`),
   check("dm_devices_revocation_check", sql`(${table.revokedAt} is null) = (${table.revokedBy} is null) and (${table.revokedAt} is null) = (${table.revocation} is null)`),
 ]);
