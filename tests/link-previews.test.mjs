@@ -121,3 +121,41 @@ test("requires public DNS destinations and rejects restricted addresses", () => 
   assert.equal(isPublicPreviewAddress("8.8.8.8"), true);
   assert.equal(isPublicPreviewAddress("2606:4700:4700::1111"), true);
 });
+
+test("renders link preview images at the Open Graph ratio", async () => {
+  const { default: sharp } = await import("sharp");
+  const { renderPreviewImage } = await import("../src/link-previews.ts");
+  for (const [width, height] of [
+    [1600, 400],
+    [600, 900],
+    [500, 500],
+  ]) {
+    const source = await sharp({
+      create: {
+        width,
+        height,
+        channels: 3,
+        background: { r: 200, g: 40, b: 40 },
+      },
+    })
+      .png()
+      .toBuffer();
+    const rendered = await renderPreviewImage(source, undefined);
+    const meta = await sharp(rendered).metadata();
+    assert.equal(meta.width, 1200);
+    assert.equal(meta.height, 630);
+  }
+  const direct = await sharp({
+    create: {
+      width: 300,
+      height: 900,
+      channels: 3,
+      background: { r: 0, g: 0, b: 0 },
+    },
+  })
+    .png()
+    .toBuffer();
+  const kept = await sharp(await renderPreviewImage(direct, true)).metadata();
+  assert.equal(kept.width, 300);
+  assert.equal(kept.height, 900);
+});
