@@ -1,0 +1,145 @@
+import { Router } from "express";
+import { randomBytes } from "node:crypto";
+import { and, count, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
+import { z } from "zod";
+import { AuthError } from "./auth/provider.ts";
+import { requireOrigin, requireSessionUser, requireUser } from "./auth/request.ts";
+import { env } from "./config.ts";
+import { db } from "./db/index.ts";
+import { invites, users } from "./db/schema.ts";
+import { publishWaitlistChange } from "./live-events.ts";
+
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+const lifetimeMs = 30 * 24 * 60 * 60 * 1000;
+export const inviteCodePattern = /^[A-Za-z0-9_-]{16,64}$/;
+
+export const effectiveInviteAllowance = (override: number | null) => override ?? env.INVITES_PER_USER;
+
+const stillCounts = (now: Date) => or(sql`${invites.redeemedAt} is not null`, gt(invites.expiresAt, now));
+
+export async function inviteUsage(database: Pick<typeof db, "select">, userId: string, now = new Date()) {
+  const [{ used }] = await database.select({ used: count() }).from(invites)
+    .where(and(eq(invites.inviterId, userId), stillCounts(now)));
+  return used;
+}
+
+export async function redeemInvite(tx: Transaction, code: string, userId: string) {
+  const now = new Date();
+  const [invite] = await tx.select({ id: invites.id, inviterId: invites.inviterId }).from(invites)
+    .where(and(eq(invites.code, code), isNull(invites.redeemedBy), isNull(invites.redeemedAt), gt(invites.expiresAt, now)))
+    .for("update");
+  if (!invite || invite.inviterId === userId) return false;
+  await tx.update(invites).set({ redeemedBy: userId, redeemedAt: now }).where(eq(invites.id, invite.id));
+  return true;
+}
+
+const router = Router();
+
+router.get("/", async (req, res) => {
+  const viewer = await requireSessionUser(req);
+  if (viewer.bannedAt) throw new AuthError(403, "account_banned");
+  if (!viewer.approvedAt) throw new AuthError(403, "approval_required");
+  const now = new Date();
+  const [[row], rows] = await Promise.all([
+    db.select({ allowance: users.inviteAllowance }).from(users).where(eq(users.id, viewer.id)),
+    db.select({
+      id: invites.id,
+      code: invites.code,
+      createdAt: invites.createdAt,
+      expiresAt: invites.expiresAt,
+      redeemedAt: invites.redeemedAt,
+      redeemedHandle: users.handle,
+      redeemedName: users.displayName,
+    }).from(invites).leftJoin(users, eq(users.id, invites.redeemedBy))
+      .where(and(eq(invites.inviterId, viewer.id), stillCounts(now)))
+      .orderBy(desc(invites.createdAt), desc(invites.id)),
+  ]);
+  const allowance = effectiveInviteAllowance(row?.allowance ?? null);
+  res.json({
+    allowance,
+    used: rows.length,
+    remaining: Math.max(0, allowance - rows.length),
+    invites: rows.map((invite) => ({
+      id: invite.id,
+      code: invite.code,
+      createdAt: invite.createdAt.toISOString(),
+      expiresAt: invite.expiresAt.toISOString(),
+      redeemedAt: invite.redeemedAt?.toISOString() ?? null,
+      redeemedBy: invite.redeemedAt
+        ? { handle: invite.redeemedHandle, displayName: invite.redeemedName }
+        : null,
+    })),
+  });
+});
+
+router.post("/", async (req, res) => {
+  const viewer = await requireUser(req);
+  const created = await db.transaction(async (tx) => {
+    const [locked] = await tx.select({ allowance: users.inviteAllowance, bannedAt: users.bannedAt, approvedAt: users.approvedAt })
+      .from(users).where(eq(users.id, viewer.id)).for("update");
+    if (!locked || locked.bannedAt || !locked.approvedAt) throw new AuthError(403, "approval_required");
+    const used = await inviteUsage(tx, viewer.id);
+    if (used >= effectiveInviteAllowance(locked.allowance)) throw new AuthError(409, "invite_limit_reached");
+    const [invite] = await tx.insert(invites).values({
+      code: randomBytes(16).toString("base64url"),
+      inviterId: viewer.id,
+      expiresAt: new Date(Date.now() + lifetimeMs),
+    }).returning();
+    return invite;
+  });
+  res.status(201).json({
+    id: created.id,
+    code: created.code,
+    createdAt: created.createdAt.toISOString(),
+    expiresAt: created.expiresAt.toISOString(),
+    redeemedAt: null,
+    redeemedBy: null,
+  });
+});
+
+router.delete("/:id", async (req, res) => {
+  const viewer = await requireUser(req);
+  const id = z.uuid().safeParse(req.params.id);
+  if (!id.success) throw new AuthError(404, "invite_not_found");
+  const removed = await db.delete(invites)
+    .where(and(eq(invites.id, id.data), eq(invites.inviterId, viewer.id), isNull(invites.redeemedAt)))
+    .returning({ id: invites.id });
+  if (!removed.length) throw new AuthError(404, "invite_not_found");
+  res.sendStatus(204);
+});
+
+router.post("/redeem", async (req, res) => {
+  requireOrigin(req);
+  const viewer = await requireSessionUser(req);
+  if (viewer.bannedAt) throw new AuthError(403, "account_banned");
+  const input = z.strictObject({ code: z.string().regex(inviteCodePattern) }).safeParse(req.body);
+  if (!input.success) throw new AuthError(400, "invite_invalid");
+  await db.transaction(async (tx) => {
+    const [locked] = await tx.select({ approvedAt: users.approvedAt }).from(users)
+      .where(eq(users.id, viewer.id)).for("update");
+    if (!locked) throw new AuthError(404, "user_not_found");
+    if (locked.approvedAt) throw new AuthError(409, "already_approved");
+    if (!(await redeemInvite(tx, input.data.code, viewer.id))) throw new AuthError(400, "invite_invalid");
+    await tx.update(users).set({ approvedAt: new Date() }).where(eq(users.id, viewer.id));
+    await publishWaitlistChange(tx, viewer.id);
+  });
+  res.sendStatus(204);
+});
+
+router.get("/:code", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const code = z.string().regex(inviteCodePattern).safeParse(req.params.code);
+  if (!code.success) {
+    res.json({ valid: false, inviter: null });
+    return;
+  }
+  const [invite] = await db.select({ handle: users.handle, displayName: users.displayName }).from(invites)
+    .innerJoin(users, eq(users.id, invites.inviterId))
+    .where(and(
+      eq(invites.code, code.data), isNull(invites.redeemedAt), gt(invites.expiresAt, new Date()), isNull(users.bannedAt),
+    ));
+  res.json(invite ? { valid: true, inviter: invite } : { valid: false, inviter: null });
+});
+
+export default router;
