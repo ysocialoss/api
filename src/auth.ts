@@ -20,6 +20,7 @@ import { AuthError, exchange, providerPost } from "./auth/provider.ts";
 import { decrypt, encrypt, hash, random } from "./auth/secrets.ts";
 import { readSession } from "./auth/session.ts";
 import { inviteCodePattern, redeemInvite } from "./invites.ts";
+import { translationEnabled } from "./translate.ts";
 
 const router = Router();
 const callbackPath = "/auth/callback";
@@ -171,6 +172,7 @@ router.get("/me", async (req, res) => {
     } : null,
     termsCurrent: session.user ? session.user.termsVersion === termsVersion : null,
     termsVersion,
+    translation: translationEnabled(),
     feedChoiceNeeded: session.user ? session.user.feedChoiceAt === null : false,
     user: session.user,
     avatarUrl: session.user ? session.user.avatarUrl : session.identity.picture,
