@@ -11,12 +11,14 @@ import { screenImage, withImageModeration } from "./image-moderation.ts";
 import { imageWorkStats, runImageWork } from "./storage/image-work.ts";
 import { isAnimatedPng } from "./storage/animated-png.ts";
 import { scanUpload } from "./safety/hash-match.ts";
+import { blurhashOf, type StoredImageMetadata } from "./storage/image-placeholder.ts";
 import { claimStagedUpload, discardStagedUpload, stageMediaUpload } from "./storage/media-lifecycle.ts";
 import { getAvatar, requireAvatarStorage } from "./storage/r2.ts";
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 // `data` only exists on rows from before the R2 move, until the backfill clears it.
 type StoredImage = { data: Buffer | null; objectKey: string | null };
+export type ProcessedImage = StoredImageMetadata & { data: Buffer<ArrayBuffer> };
 
 export const maxPostImages = 4;
 const maxUploadBytes = 8 * 1024 * 1024;
@@ -28,7 +30,7 @@ const formats = new Set(["jpeg", "png", "webp"]);
 
 // The AVIF encode at 2048px dominates memory (~120-170 MiB per photo whatever the input size).
 // Effort 3 produces the same file size as 4 with about a quarter less memory and far less time.
-async function normalizeImage(data: Buffer) {
+async function normalizeImage(data: Buffer): Promise<ProcessedImage> {
   return runImageWork(async () => {
     try {
       const image = sharp(data, { limitInputPixels: 25_000_000, failOn: "warning" });
@@ -36,10 +38,12 @@ async function normalizeImage(data: Buffer) {
       if (!format || !formats.has(format) || (pages ?? 1) !== 1 ||
           (format === "png" && isAnimatedPng(data)))
         throw new Error("Unsupported image format");
-      return await image.autoOrient()
+      const { data: normalized, info } = await image.autoOrient()
         .resize({ width: 2048, height: 2048, fit: "inside", withoutEnlargement: true })
         .avif({ quality: 60, effort: 3 })
-        .toBuffer();
+        .toBuffer({ resolveWithObject: true });
+      const blurhash = await blurhashOf(data, { limitInputPixels: 25_000_000 });
+      return { data: normalized, width: info.width, height: info.height, blurhash };
     } catch {
       throw new AuthError(400, "invalid_post_image");
     }
@@ -69,15 +73,15 @@ export async function sendPostImage(res: Response, image: StoredImage) {
 // the staged object. Deleting the row later queues the object for removal through the
 // post_images_object_cleanup trigger.
 export async function savePostImage<T>(
-  data: Buffer,
-  insert: (tx: Transaction, image: { objectKey: string }) => Promise<T>,
+  { data, width, height, blurhash }: ProcessedImage,
+  insert: (tx: Transaction, image: { objectKey: string } & StoredImageMetadata) => Promise<T>,
 ): Promise<T> {
   const objectKey = `post-images/${randomUUID()}.avif`;
   await stageMediaUpload(objectKey, data, outputType);
   try {
     return await db.transaction(async (tx) => {
       await claimStagedUpload(tx, objectKey);
-      return await insert(tx, { objectKey });
+      return await insert(tx, { objectKey, width, height, blurhash });
     });
   } catch (error) {
     await discardStagedUpload(objectKey);
@@ -95,7 +99,7 @@ export const postImageUploadBody = express.raw({ type: "application/octet-stream
 
 export async function processPostImage<T>(
   { body, uploaderId, filename, ip }: { body: unknown; uploaderId: string; filename: string | undefined; ip?: string | null },
-  save: (data: Buffer) => Promise<T>,
+  save: (image: ProcessedImage) => Promise<T>,
 ): Promise<T> {
   if (!Buffer.isBuffer(body) || !body.length)
     throw new AuthError(400, "invalid_post_image");
@@ -103,7 +107,8 @@ export async function processPostImage<T>(
   requireAvatarStorage();
   return withImageModeration(async () => {
     const started = performance.now();
-    const data = await normalizeImage(body);
+    const processed = await normalizeImage(body);
+    const { data } = processed;
     console.info({
       event: "post_image_processed",
       bytesIn: body.length,
@@ -113,7 +118,7 @@ export async function processPostImage<T>(
       gate: imageWorkStats(),
     });
     await screenImage({ data, uploaderId, filename: uploadFilename(filename) });
-    return save(data);
+    return save(processed);
   });
 }
 
@@ -122,9 +127,9 @@ router.post("/", async (req, res, next) => {
   next();
 }, postImageUploadBody, async (req, res) => {
   const uploaderId: string = res.locals.uploaderId;
-  const id = await processPostImage(
+  const saved = await processPostImage(
     { body: req.body, uploaderId, filename: req.get("x-post-image-name"), ip: req.ip },
-    (data) => savePostImage(data, async (tx, image) => {
+    (processed) => savePostImage(processed, async (tx, image) => {
       const [uploader] = await tx.select({ approvedAt: users.approvedAt, bannedAt: users.bannedAt })
         .from(users).where(eq(users.id, uploaderId)).for("update");
       if (!uploader?.approvedAt || uploader.bannedAt) throw new AuthError(403, "post_image_upload_forbidden");
@@ -132,13 +137,13 @@ router.post("/", async (req, res, next) => {
       const [pending] = await tx.select({ value: count() }).from(postImages)
         .where(and(eq(postImages.uploaderId, uploaderId), draft, gt(postImages.expiresAt, now)));
       if (pending.value >= 16) throw new AuthError(429, "post_image_draft_limit");
-      const [saved] = await tx.insert(postImages)
+      const [row] = await tx.insert(postImages)
         .values({ uploaderId, ...image, expiresAt: new Date(now.getTime() + draftLifetimeMs) })
         .returning({ id: postImages.id });
-      return saved.id;
+      return { id: row.id, width: image.width, height: image.height, blurhash: image.blurhash };
     }),
   );
-  res.status(201).json({ id });
+  res.status(201).json(saved);
 });
 
 router.get("/:id", async (req, res) => {

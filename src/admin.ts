@@ -510,7 +510,7 @@ router.post("/posts/:id/attachments/images{/:imageId}", async (req, res, next) =
   const uploaderId: string = res.locals.uploaderId;
   await processPostImage(
     { body: req.body, uploaderId, filename: req.get("x-post-image-name") },
-    (data) => savePostImage(data, async (tx, image) => {
+    (processed) => savePostImage(processed, async (tx, image) => {
       const [target] = await tx.select({ authorId: posts.authorId }).from(posts).where(eq(posts.id, id));
       if (!target) throw new AuthError(404, "post_not_found");
       // Lock users before the post, as account removal locks users before cascading to posts.
