@@ -303,6 +303,24 @@ test("feed activity is logged, gated by personalization, and the following feed 
       assert.equal((await query("SELECT 1 FROM feed_events WHERE origin = 'backfill' AND user_id = $1", [ivy.id])).rowCount, 2);
     });
 
+    await t.test("the following feed can start at a post the reader was on", async () => {
+      const lena = await account("lena");
+      const writer = await account("writer_for_lena");
+      assert.equal((await call(lena, "PUT", `/api/profiles/${writer.handle}/follow`)).status, 200);
+      const ids = [];
+      for (let index = 0; index < 5; index++)
+        ids.push(await post(writer, `anchored ${index}`, { createdAt: new Date(Date.now() - (5 - index) * 60_000).toISOString() }));
+      const newestFirst = [...ids].reverse();
+      const idsOf = async (query) => (await (await call(lena, "GET", `/api/feed/following${query}`)).json()).posts.map(({ id }) => id);
+      assert.deepEqual(await idsOf(""), newestFirst);
+      assert.deepEqual(await idsOf(`?anchor=${ids[2]}`), newestFirst.slice(2));
+      assert.deepEqual(await idsOf(`?anchor=${ids[0]}`), [ids[0]]);
+      assert.equal((await call(lena, "GET", `/api/feed/following?anchor=${randomUUID()}`)).status, 404);
+      assert.deepEqual(await idsOf("?anchor=not-an-id"), newestFirst);
+      const stranger = await account("stranger_for_lena");
+      assert.equal((await call(lena, "GET", `/api/feed/following?anchor=${await post(stranger, "not followed")}`)).status, 404);
+    });
+
     await t.test("deleting an account removes its feed activity and events about its posts", async () => {
       const kim = await account("kim");
       const kimPost = await post(kim, "soon gone");
