@@ -23,6 +23,7 @@ test("invites respect the allowance, are redeemed once and approve the new user"
       NODE_ENV: "development",
       SESSION_ENCRYPTION_KEY: "a".repeat(64),
       INVITES_PER_USER: "2",
+      ADMIN_ORIGIN: "http://localhost:3200",
     });
     database = await import("../src/db/index.ts");
     const { app } = await import("../src/app.ts");
@@ -154,7 +155,6 @@ test("invites respect the allowance, are redeemed once and approve the new user"
 
     const staff = await member("staffer", true);
     await query("UPDATE users SET role = 'admin' WHERE id = $1", [staff.id]);
-    process.env.ADMIN_ORIGIN = "http://localhost:3200";
     const setAllowance = (allowance, token = staff.token) => fetch(`${base}/api/admin/users/${inviter.id}/invites`, {
       method: "PATCH",
       headers: { Cookie: `session=${token}`, Origin: "http://localhost:3200", "Content-Type": "application/json" },
