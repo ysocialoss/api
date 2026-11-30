@@ -624,6 +624,13 @@
       "when": 1795800700000,
       "tag": "0088_dm_device_kind",
       "breakpoints": true
+    },
+    {
+      "idx": 89,
+      "version": "7",
+      "when": 1795800800000,
+      "tag": "0089_dm_device_recovery",
+      "breakpoints": true
     }
   ]
 }

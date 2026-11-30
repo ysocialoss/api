@@ -129,6 +129,7 @@ export const dmDevices = pgTable("dm_devices", {
   userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
   label: text().notNull(),
   kind: text().$type<"phone" | "tablet" | "desktop">(),
+  recovery: boolean().notNull().default(false),
   encryptionKey: text("encryption_key").notNull(),
   signingKey: text("signing_key").notNull(),
   proof: text().notNull(),
