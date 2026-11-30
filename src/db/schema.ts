@@ -359,11 +359,27 @@ export const authIdentities = pgTable(
       .defaultNow(),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     sessionVersion: integer("session_version").notNull().default(0),
+    lastSignInAt: timestamp("last_sign_in_at", { withTimezone: true }).notNull().defaultNow(),
+    cnsStatus: text("cns_status").notNull().default("active"),
+    cnsRestrictions: text("cns_restrictions").array().notNull().default(sql`'{}'::text[]`),
+    cnsStatusReason: text("cns_status_reason"),
+    cnsStatusAutomated: boolean("cns_status_automated").notNull().default(false),
+    cnsStatusSince: timestamp("cns_status_since", { withTimezone: true }),
+    cnsStatusExpiresAt: timestamp("cns_status_expires_at", { withTimezone: true }),
+    cnsStatusUpdatedAt: timestamp("cns_status_updated_at", { withTimezone: true }),
   },
   (table) => [
     unique("auth_identity_subject_unique").on(table.issuer, table.subject),
   ],
 );
+
+export const cnsWebhookEvents = pgTable("cns_webhook_events", {
+  eventId: text("event_id").primaryKey(),
+  type: text().notNull(),
+  receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index("cns_webhook_events_received_idx").on(table.receivedAt),
+]);
 
 export const authSessions = pgTable("auth_sessions", {
   tokenHash: text("token_hash").primaryKey(),

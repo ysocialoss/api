@@ -125,6 +125,7 @@ router.get("/callback", async (req, res) => {
             displayName: result.profile.name,
             picture: result.profile.picture ?? null,
             profileSyncedAt: new Date(),
+            lastSignInAt: new Date(),
             deletedAt: null,
           },
         })
