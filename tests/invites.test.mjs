@@ -1,0 +1,167 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { config } from "dotenv";
+import { migrate } from "drizzle-orm/node-postgres/migrator";
+import pg from "pg";
+
+config({ path: new URL("../.env", import.meta.url), quiet: true });
+
+test("invites respect the allowance, are redeemed once and approve the new user", async (t) => {
+  const connection = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+  const name = `ysocial_invites_test_${randomUUID().replaceAll("-", "")}`;
+  const url = new URL(process.env.DATABASE_URL);
+  url.pathname = `/${name}`;
+  let database;
+  let server;
+  try {
+    await connection.query(`CREATE DATABASE ${name}`);
+    Object.assign(process.env, {
+      DATABASE_URL: url.href,
+      NODE_ENV: "development",
+      SESSION_ENCRYPTION_KEY: "a".repeat(64),
+      INVITES_PER_USER: "2",
+    });
+    database = await import("../src/db/index.ts");
+    const { app } = await import("../src/app.ts");
+    const { hash } = await import("../src/auth/secrets.ts");
+    const { env } = await import("../src/config.ts");
+    await migrate(database.db, {
+      migrationsFolder: fileURLToPath(new URL("../drizzle", import.meta.url)),
+    });
+    server = app.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const query = (text, values) => database.pool.query(text, values);
+
+    async function session(identityId) {
+      const token = randomUUID();
+      await query(
+        "INSERT INTO auth_sessions (token_hash, identity_id, encrypted_tokens, refresh_after, expires_at) VALUES ($1, $2, 'unused', now() + interval '1 day', now() + interval '2 days')",
+        [hash(token), identityId],
+      );
+      return token;
+    }
+    async function member(handle, approved) {
+      const { rows: [user] } = await query(
+        `INSERT INTO users (handle, approved_at) VALUES ($1, ${approved ? "now()" : "NULL"}) RETURNING id`,
+        [handle],
+      );
+      const { rows: [identity] } = await query(
+        "INSERT INTO auth_identities (issuer, subject, username, user_id) VALUES ('https://test.invalid', $1, $1, $2) RETURNING id",
+        [handle, user.id],
+      );
+      return { id: user.id, token: await session(identity.id) };
+    }
+    const call = (token, path, method = "GET", body) => fetch(base + path, {
+      method,
+      headers: {
+        Cookie: `session=${token}`,
+        Origin: env.APP_ORIGIN,
+        "Content-Type": "application/json",
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+
+    const inviter = await member("inviter", true);
+    const waiting = await member("waiting", false);
+
+    assert.equal((await call(waiting.token, "/api/invites", "POST")).status, 403);
+
+    const first = await (await call(inviter.token, "/api/invites", "POST")).json();
+    assert.equal((await call(inviter.token, "/api/invites", "POST")).status, 201);
+    const blocked = await call(inviter.token, "/api/invites", "POST");
+    assert.equal(blocked.status, 409);
+    assert.equal((await blocked.json()).error, "invite_limit_reached");
+
+    const listed = await (await call(inviter.token, "/api/invites")).json();
+    assert.equal(listed.allowance, 2);
+    assert.equal(listed.used, 2);
+    assert.equal(listed.remaining, 0);
+
+    await query("UPDATE users SET invite_allowance = 3 WHERE id = $1", [inviter.id]);
+    const third = await call(inviter.token, "/api/invites", "POST");
+    assert.equal(third.status, 201);
+    const thirdInvite = await third.json();
+    assert.equal((await call(inviter.token, "/api/invites", "POST")).status, 409);
+
+    const revoke = await call(inviter.token, `/api/invites/${thirdInvite.id}`, "DELETE");
+    assert.equal(revoke.status, 204);
+    assert.equal((await call(inviter.token, `/api/invites/${thirdInvite.id}`, "DELETE")).status, 404);
+    assert.equal((await call(inviter.token, "/api/invites", "POST")).status, 201);
+
+    const publicCheck = await (await fetch(`${base}/api/invites/${first.code}`)).json();
+    assert.equal(publicCheck.valid, true);
+    assert.equal(publicCheck.inviter.handle, "inviter");
+    assert.equal((await (await fetch(`${base}/api/invites/${"x".repeat(20)}`)).json()).valid, false);
+
+    assert.equal((await call(waiting.token, "/api/invites/redeem", "POST", { code: "short" })).status, 400);
+    const results = await Promise.all([
+      call(waiting.token, "/api/invites/redeem", "POST", { code: first.code }),
+      call(waiting.token, "/api/invites/redeem", "POST", { code: first.code }),
+    ]);
+    assert.deepEqual(results.map((response) => response.status).sort(), [204, 409]);
+    const { rows: [approved] } = await query("SELECT approved_at FROM users WHERE id = $1", [waiting.id]);
+    assert.ok(approved.approved_at);
+    assert.equal((await (await fetch(`${base}/api/invites/${first.code}`)).json()).valid, false);
+
+    const afterUse = await (await call(inviter.token, "/api/invites")).json();
+    const used = afterUse.invites.find((invite) => invite.id === first.id);
+    assert.equal(used.redeemedBy.handle, "waiting");
+    assert.equal((await call(inviter.token, `/api/invites/${first.id}`, "DELETE")).status, 404);
+
+    await query("UPDATE invites SET expires_at = now() - interval '1 day' WHERE inviter_id = $1 AND redeemed_at IS NULL", [inviter.id]);
+    const expired = await (await call(inviter.token, "/api/invites")).json();
+    assert.equal(expired.invites.length, 1);
+    assert.equal((await call(inviter.token, "/api/invites", "POST")).status, 201);
+
+    async function onboarding(username, pendingCode) {
+      const { rows: [identity] } = await query(
+        "INSERT INTO auth_identities (issuer, subject, username, pending_invite_code) VALUES ('https://test.invalid', $1, $1, $2) RETURNING id",
+        [username, pendingCode],
+      );
+      return session(identity.id);
+    }
+    const profile = (token, handle) => call(token, "/auth/profile", "POST", {
+      handle,
+      acceptTerms: true,
+      ageConfirmed: true,
+    });
+
+    const fresh = await (await call(inviter.token, "/api/invites")).json();
+    const code = fresh.invites.find((invite) => !invite.redeemedAt).code;
+    const invitedToken = await onboarding("invitee", code);
+    const joined = await profile(invitedToken, "invitee");
+    assert.equal(joined.status, 201);
+    const { rows: [invitee] } = await query("SELECT id, approved_at FROM users WHERE handle = 'invitee'");
+    assert.ok(invitee.approved_at);
+    const { rows: [redeemed] } = await query("SELECT redeemed_by FROM invites WHERE code = $1", [code]);
+    assert.equal(redeemed.redeemed_by, invitee.id);
+    const { rows: [cleared] } = await query("SELECT pending_invite_code FROM auth_identities WHERE username = 'invitee'");
+    assert.equal(cleared.pending_invite_code, null);
+
+    const stale = await onboarding("latecomer", code);
+    assert.equal((await profile(stale, "latecomer")).status, 201);
+    const { rows: [late] } = await query("SELECT approved_at FROM users WHERE handle = 'latecomer'");
+    assert.equal(late.approved_at, null);
+
+    const bogus = await onboarding("bogus", "A".repeat(22));
+    assert.equal((await profile(bogus, "bogus")).status, 201);
+    const { rows: [bogusUser] } = await query("SELECT approved_at FROM users WHERE handle = 'bogus'");
+    assert.equal(bogusUser.approved_at, null);
+
+    const selfInvite = await (await call(inviter.token, "/api/invites", "POST")).json();
+    await query("UPDATE users SET approved_at = NULL WHERE id = $1", [inviter.id]);
+    assert.equal(
+      (await call(inviter.token, "/api/invites/redeem", "POST", { code: selfInvite.code })).status,
+      400,
+    );
+  } finally {
+    await new Promise((resolve) => (server ? server.close(resolve) : resolve()));
+    await database?.pool.end();
+    await connection.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
+    await connection.end();
+  }
+});
