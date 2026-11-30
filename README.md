@@ -28,6 +28,23 @@ images. Supply secrets at runtime.
 The web image can reach this container at `api:3100` on the `ysocial` network.
 Keep the API port private when Caddy handles public requests.
 
+# Translation
+
+The Translate action is optional. It needs a self-hosted
+[LibreTranslate](https://github.com/LibreTranslate/LibreTranslate) that only the API can
+reach. Without `TRANSLATE_URL` the feature stays off and the client hides the action.
+
+```sh
+docker run -d --name libretranslate --network ysocial --restart unless-stopped \
+  -e LT_LOAD_ONLY=en,de,fr,es,it -e LT_UPDATE_MODELS=false \
+  libretranslate/libretranslate
+```
+
+Then set `TRANSLATE_URL=http://libretranslate:5000` in the API environment. Only the text
+of public posts is sent, without user identifiers. Results are cached in memory, each
+account is limited to 40 translations per 10 minutes, and at most 6 run at once. Direct
+messages are never translated, because the server cannot read them.
+
 # Error codes
 
 The API responds with a machine-readable error string, such as `invalid_content`

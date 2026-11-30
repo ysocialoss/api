@@ -63,6 +63,7 @@ export const users = pgTable(
     role: userRole().notNull().default("user"),
     badges: jsonb().$type<StoredBadge[]>().notNull().default([]),
     approvedAt: timestamp("approved_at", { withTimezone: true, precision: 3 }),
+    inviteAllowance: integer("invite_allowance"),
     bannedAt: timestamp("banned_at", { withTimezone: true, precision: 3 }),
     banReason: text("ban_reason"),
     sessionVersion: integer("session_version").notNull().default(0),
@@ -104,6 +105,7 @@ export const users = pgTable(
   (table) => [
     index("users_waitlist_idx").on(table.createdAt, table.id).where(sql`${table.approvedAt} is null`),
     check("users_handle_check", sql`${table.handle} ~ '^[a-z0-9_]{3,32}$'`),
+    check("users_invite_allowance_check", sql`${table.inviteAllowance} IS NULL OR ${table.inviteAllowance} >= 0`),
     check(
       "users_display_name_check",
       sql`char_length(${table.displayName}) <= 80`,
@@ -126,6 +128,8 @@ export const dmDevices = pgTable("dm_devices", {
   id: uuid().primaryKey(),
   userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
   label: text().notNull(),
+  kind: text().$type<"phone" | "tablet" | "desktop">(),
+  recovery: boolean().notNull().default(false),
   encryptionKey: text("encryption_key").notNull(),
   signingKey: text("signing_key").notNull(),
   proof: text().notNull(),
@@ -140,6 +144,7 @@ export const dmDevices = pgTable("dm_devices", {
 }, (table) => [
   index("dm_devices_user_idx").on(table.userId),
   uniqueIndex("dm_devices_root_idx").on(table.userId, table.generation).where(sql`${table.root}`),
+  check("dm_devices_kind_check", sql`${table.kind} is null or ${table.kind} in ('phone', 'tablet', 'desktop')`),
   check("dm_devices_approval_check", sql`(${table.approvedBy} is null) = (${table.approval} is null) and (not ${table.root} or ${table.approvedBy} is null)`),
   check("dm_devices_revocation_check", sql`(${table.revokedAt} is null) = (${table.revokedBy} is null) and (${table.revokedAt} is null) = (${table.revocation} is null)`),
 ]);
@@ -258,12 +263,25 @@ export const dmAttachments = pgTable("dm_attachments", {
   index("dm_attachments_message_idx").on(table.messageId),
 ]);
 
+export const invites = pgTable("invites", {
+  id: uuid().defaultRandom().primaryKey(),
+  code: text().notNull().unique("invites_code_unique"),
+  inviterId: uuid("inviter_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  redeemedBy: uuid("redeemed_by").unique("invites_redeemed_by_unique").references(() => users.id, { onDelete: "set null" }),
+  redeemedAt: timestamp("redeemed_at", { withTimezone: true }),
+}, (table) => [
+  index("invites_inviter_idx").on(table.inviterId),
+]);
+
 export const oauthTransactions = pgTable("oauth_transactions", {
   state: text().primaryKey(),
   browserHash: text("browser_hash").notNull(),
   admin: boolean().notNull().default(false),
   verifier: text().notNull(),
   nonce: text().notNull(),
+  inviteCode: text("invite_code"),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 });
 
@@ -359,6 +377,7 @@ export const authIdentities = pgTable(
       .defaultNow(),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     sessionVersion: integer("session_version").notNull().default(0),
+    pendingInviteCode: text("pending_invite_code"),
     lastSignInAt: timestamp("last_sign_in_at", { withTimezone: true }).notNull().defaultNow(),
     cnsStatus: text("cns_status").notNull().default("active"),
     cnsRestrictions: text("cns_restrictions").array().notNull().default(sql`'{}'::text[]`),
@@ -468,9 +487,14 @@ export const postImages = pgTable("post_images", {
   // Legacy rows and deployments without R2 keep bytes here; everything else lives in R2.
   data: dmBlob(),
   objectKey: text("object_key").unique(),
+  width: integer(),
+  height: integer(),
+  blurhash: text(),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 }, (table) => [
   check("post_images_one_image", sql`num_nonnulls(${table.data}, ${table.objectKey}) = 1`),
+  check("post_images_dimensions", sql`(${table.width} IS NULL AND ${table.height} IS NULL) OR (${table.width} > 0 AND ${table.height} > 0)`),
+  check("post_images_blurhash_length", sql`${table.blurhash} IS NULL OR char_length(${table.blurhash}) BETWEEN 6 AND 40`),
   index("post_images_post_idx").on(table.postId),
   index("post_images_draft_idx").on(table.draftId).where(sql`${table.draftId} IS NOT NULL`),
   index("post_images_draft_uploader_idx").on(table.uploaderId).where(sql`${table.postId} IS NULL`),

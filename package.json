@@ -15,7 +15,8 @@
     "test:avatars": "node --test tests/avatars.test.mjs",
     "test:health": "node --test tests/health.test.mjs",
     "storage:prune": "node scripts/prune-avatars.ts",
-    "storage:move-post-images": "node scripts/move-post-images-to-r2.ts"
+    "storage:move-post-images": "node scripts/move-post-images-to-r2.ts",
+    "storage:backfill-image-meta": "node scripts/backfill-image-meta.ts"
   },
   "keywords": [],
   "author": "",
@@ -32,6 +33,7 @@
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1165.0",
     "@fontsource/inter": "^5.3.0",
+    "blurhash": "^2.0.5",
     "dotenv": "^18.0.9",
     "drizzle-orm": "^0.45.4",
     "express": "^5.3.0",

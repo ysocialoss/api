@@ -10,6 +10,7 @@ import { config } from "dotenv";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import sharp from "sharp";
+import { isBlurhashValid } from "blurhash";
 
 config({ path: new URL("../.env", import.meta.url), quiet: true });
 
@@ -207,6 +208,14 @@ test("screens and publishes image drafts, then moderates or cascades their remov
     assert.equal((await removeFlag(legacy.id, admin)).status, 204);
     assert.equal((await request(`/api/admin/flags/${legacy.id}/image`, { user: admin })).status, 404);
     verdict = "allow";
+    const uploaded = await upload();
+    assert.equal(uploaded.status, 201);
+    const uploadedBody = await uploaded.json();
+    assert.equal(uploadedBody.width, 128);
+    assert.equal(uploadedBody.height, 96);
+    assert.equal(isBlurhashValid(uploadedBody.blurhash).result, true);
+    const { rows: [recorded] } = await pool.query("SELECT width, height, blurhash FROM post_images WHERE id = $1", [uploadedBody.id]);
+    assert.deepEqual(recorded, { width: 128, height: 96, blurhash: uploadedBody.blurhash });
     const first = await draft();
     const imagePath = `/api/post-images/${first}`;
     const staffImagePath = `/api/admin/post-images/${first}`;
@@ -223,7 +232,10 @@ test("screens and publishes image drafts, then moderates or cascades their remov
     for (let attempt = 0; attempt < 2; attempt++) {
       const response = await publish({ clientId, attachmentIds: [first] });
       assert.equal(response.status, 201);
-      assert.deepEqual((await response.json()).post.imageIds, [first]);
+      const { post } = await response.json();
+      assert.deepEqual(post.imageIds, [first]);
+      assert.deepEqual(post.images.map(({ id, width, height }) => ({ id, width, height })), [{ id: first, width: 128, height: 96 }]);
+      assert.equal(isBlurhashValid(post.images[0].blurhash).result, true);
     }
     assert.equal((await publish({ attachmentIds: [first] })).status, 400);
     const { rows: [stored] } = await pool.query("SELECT object_key, data FROM post_images WHERE id = $1", [first]);
@@ -239,13 +251,16 @@ test("screens and publishes image drafts, then moderates or cascades their remov
     assert.equal((await request(staffImagePath, { user: owner })).status, 403);
 
     const quote = await publish({ content: "A quote", quotedPostId: clientId });
-    assert.deepEqual((await quote.json()).post.quote.post.imageIds, [first]);
+    const quoted = (await quote.json()).post.quote.post;
+    assert.deepEqual(quoted.imageIds, [first]);
+    assert.deepEqual(quoted.images.map(({ id }) => id), [first]);
     const second = await draft();
     const third = await draft();
     const reply = await publish({ content: "Caption", attachmentIds: [third, second] }, owner, `/api/posts/${clientId}/replies`);
     assert.equal(reply.status, 201);
     const { post: replyPost } = await reply.json();
     assert.deepEqual(replyPost.imageIds, [third, second]);
+    assert.deepEqual(replyPost.images.map(({ id }) => id), [third, second]);
     const attachmentsPath = `/api/admin/posts/${replyPost.id}/attachments/images`;
     const changeImage = (path, user = admin, body = image) => request(path, {
       user, method: "POST", body, type: "application/octet-stream", filename: "admin-edit.png",

@@ -37,6 +37,10 @@ export async function collectExport(userId: string) {
         coalesce((select json_agg(t.topic) from post_topics t where t.post_id = p.id), '[]') as topics
       from posts p where p.author_id = ${id} order by p.created_at`),
     "drafts.json": await rows(sql`select id, content, gif, poll, image_ids, created_at, updated_at from post_drafts where user_id = ${id} order by created_at`),
+    "invites.json": {
+      created: await rows(sql`select i.created_at, i.expires_at, i.redeemed_at, u.handle as redeemed_by_handle from invites i left join users u on u.id = i.redeemed_by where i.inviter_id = ${id} order by i.created_at`),
+      invitedBy: await rows(sql`select u.handle, i.redeemed_at from invites i join users u on u.id = i.inviter_id where i.redeemed_by = ${id}`),
+    },
     "connections.json": await rows(sql`select provider, external_id, username, display_name, profile_url, display_on_profile, created_at from connections where user_id = ${id}`),
     "github.json": await rows(sql`select github_id, login, contribution_count, display_on_profile, checked_at from github_connections where user_id = ${id}`),
     "domains.json": await rows(sql`select domain, verified_at, display_on_profile, created_at from user_domains where user_id = ${id}`),
@@ -70,7 +74,7 @@ export async function collectExport(userId: string) {
       where d.user_id = ${id} order by d.created_at`),
     "dm_metadata.json": {
       note: "Direct messages are end-to-end encrypted. The server only holds ciphertext, so their content cannot be exported here. Only your devices hold the keys to read them.",
-      devices: await rows(sql`select id, label, root, created_at, revoked_at from dm_devices where user_id = ${id}`),
+      devices: await rows(sql`select id, label, kind, root, recovery, created_at, revoked_at from dm_devices where user_id = ${id}`),
       conversations: await rows(sql`
         select c.id, c.kind, c.name, c.invite_status, c.last_message_at, me.role, me.joined_at, me.left_at,
           (select coalesce(json_agg(u.handle order by u.handle), '[]'::json) from dm_members o

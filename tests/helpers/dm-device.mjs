@@ -17,6 +17,15 @@ export function makeDevice(userId) {
       id, encryptionKey, signingKey, label: "Test browser",
       proof: signature(["ysocial.dm.device", 1, userId, id, encryptionKey, signingKey]),
     },
+    approval(target, userId) {
+      return {
+        actorId: id,
+        signature: signature(["ysocial.dm.approve", 1, id, userId, target.id, target.registration.encryptionKey, target.registration.signingKey]),
+      };
+    },
+    revocation(target, userId) {
+      return signature(["ysocial.dm.revoke", 1, id, userId, target.id]);
+    },
     access(method, path, binding = "") {
       const timestamp = String(Date.now());
       return {

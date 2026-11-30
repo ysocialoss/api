@@ -19,6 +19,7 @@ export const retentionRules = [
   { name: "contact_unhandled", sql: "delete from contact_messages where handled_at is null and created_at < now() - interval '12 months'" },
   { name: "auth_sessions", sql: "delete from auth_sessions where expires_at < now()" },
   { name: "oauth_transactions", sql: "delete from oauth_transactions where expires_at < now()" },
+  { name: "invites", sql: "delete from invites where redeemed_at is null and expires_at < now() - interval '30 days'" },
   { name: "post_drafts", sql: "delete from post_drafts where updated_at < now() - interval '365 days'" },
   { name: "cns_webhook_events", sql: "delete from cns_webhook_events where received_at < now() - interval '7 days'" },
 ] as const;

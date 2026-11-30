@@ -22,6 +22,18 @@ export const visiblePost = and(isNull(posts.hiddenAt), sql`exists (
   where visible_author.id = ${posts.authorId} and visible_author.banned_at is null
 )`);
 
+export type PostImageMeta = {
+  id: string;
+  width: number | null;
+  height: number | null;
+  blurhash: string | null;
+};
+export const imageMetaSql = (ids: ReturnType<typeof sql>) => sql<PostImageMeta[]>`coalesce((
+  select jsonb_agg(jsonb_build_object('id', pi.id, 'width', pi.width, 'height', pi.height, 'blurhash', pi.blurhash)
+    order by array_position(${ids}, pi.id))
+  from post_images pi where pi.id = any(${ids})
+), '[]'::jsonb)`;
+
 export const postFields = {
   id: posts.id,
   parentId: posts.parentId,
@@ -29,6 +41,7 @@ export const postFields = {
   gif: posts.gif,
   voice: posts.voice,
   imageIds: posts.imageIds,
+  images: imageMetaSql(sql`${posts.imageIds}`),
   createdAt: posts.createdAt,
   editedAt: posts.editedAt,
 };
@@ -83,6 +96,7 @@ export type QuotedPost = {
   content: string;
   gif: { url: string; title: string } | null;
   imageIds: string[];
+  images: PostImageMeta[];
   createdAt: string;
   editedAt: string | null;
   parentId: string | null;
@@ -100,6 +114,7 @@ export const quoteSelection = {
     coalesce((
       select jsonb_build_object('state', 'available', 'post', jsonb_build_object(
         'id', q.id, 'content', q.content, 'gif', q.gif, 'imageIds', q.image_ids,
+        'images', ${imageMetaSql(sql`q.image_ids`)},
         'createdAt', q.created_at, 'editedAt', q.edited_at, 'parentId', q.parent_id,
         'pollTitle', q.poll->>'title', 'isQuote', q.is_quote,
         'mentions', (select coalesce(jsonb_agg(jsonb_build_object('id', mu.id, 'handle', mu.handle, 'username', qm.handle)), '[]'::jsonb)

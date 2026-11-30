@@ -11,6 +11,8 @@ const blank = <T extends z.ZodType>(schema: T) =>
 export const env = z
   .object({
     KLIPY_API_KEY: z.string().optional(),
+    TRANSLATE_URL: blank(z.url({ protocol: /^https?$/ })),
+    TRANSLATE_API_KEY: blank(z.string()),
     NSFW_CHECK_URL: z.url({ protocol: /^https?$/ }).optional(),
     R2: z.preprocess(() => process.env, r2ConfigSchema),
     PUSH: z.preprocess(() => process.env, pushConfigSchema),
@@ -32,6 +34,7 @@ export const env = z
       .refine((value) => ["http:", "https:"].includes(new URL(value).protocol))
       .transform((value) => new URL(value).origin)
       .optional(),
+    INVITES_PER_USER: z.coerce.number().int().min(0).max(1000).default(3),
     CNS_CLIENT_ID: z.string().min(1).default("ysocial"),
     CNS_DISCOVERY_URL: z
       .url()

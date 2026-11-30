@@ -1,4 +1,4 @@
-import { createPublicKey, verify, type KeyObject } from "node:crypto";
+import { createHash, createPublicKey, verify, type KeyObject } from "node:crypto";
 import { z } from "zod";
 import { AuthError } from "./auth/provider.ts";
 
@@ -7,6 +7,7 @@ export const attachmentLimit = 25 * 1024 * 1024;
 export const requestLimit = 3;
 export const groupLimit = 10;
 export const directoryLimit = 128;
+export const backfillLimit = 100;
 export const pendingLifetime = 15 * 60_000;
 export const identifier = z.uuid().refine((value) => value === value.toLowerCase());
 const base64 = (max: number, bytes?: number) => z.string().min(1).max(max).refine((value) => {
@@ -14,13 +15,19 @@ const base64 = (max: number, bytes?: number) => z.string().min(1).max(max).refin
   return decoded.toString("base64") === value && (bytes === undefined || decoded.length === bytes);
 });
 const signature = base64(88, 64);
+export const deviceKind = z.enum(["phone", "tablet", "desktop"]);
+export const deviceLabel = z.string().trim().min(1).max(60);
 export const newDevice = z.strictObject({
   id: identifier,
-  label: z.string().trim().min(1).max(60),
+  label: deviceLabel,
+  kind: deviceKind.optional(),
+  recovery: z.boolean().optional(),
   encryptionKey: base64(400, 294),
   signingKey: base64(124, 91),
   proof: signature,
 });
+export const deviceUpdate = z.strictObject({ deviceId: identifier, label: deviceLabel.optional(), kind: deviceKind.optional() })
+  .refine(({ label, kind }) => label !== undefined || kind !== undefined);
 export const deviceAction = z.strictObject({ actorId: identifier, signature });
 export const messageInput = z.strictObject({
   id: identifier,
@@ -32,6 +39,15 @@ export const messageInput = z.strictObject({
   envelopes: z.record(identifier, base64(344, 256)),
   attachmentId: identifier.optional(),
 }).refine(({ envelopes }) => Object.keys(envelopes).length <= deviceLimit * groupLimit);
+
+export const envelopeBatch = z.strictObject({
+  deviceId: identifier,
+  items: z.array(z.strictObject({ messageId: identifier, envelope: base64(344, 256) })).min(1).max(backfillLimit),
+});
+
+export function envelopeBinding(items: { messageId: string; envelope: string }[]) {
+  return createHash("sha256").update(items.map(({ messageId, envelope }) => `${messageId}:${envelope}`).join("\n")).digest("hex");
+}
 
 export type DeviceKeys = Pick<z.infer<typeof newDevice>, "id" | "encryptionKey" | "signingKey"> & { userId: string };
 export type MessageInput = z.infer<typeof messageInput>;
