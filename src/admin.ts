@@ -19,7 +19,7 @@ import { publishUserPostVisibility, removeUser } from "./user-removal.ts";
 import { adminAppeals, recordDecision, splitGround } from "./moderation.ts";
 import adminSafety from "./safety/admin-safety.ts";
 import adminContact from "./admin-contact.ts";
-import { badgeDetails, badgeIcons, badgePresets } from "./profile-badges.ts";
+import { badgeKeys, badgePresets, hasBadgeKey, resolveBadges, type BadgeKey, type StoredBadge } from "./profile-badges.ts";
 import { pronounsSchema } from "./pronouns.ts";
 import { displayNameSchema } from "./display-name.ts";
 import { hasTooManyBlankLines } from "./blank-lines.ts";
@@ -66,6 +66,25 @@ const userFields = {
   bannedAt: users.bannedAt,
   banReason: users.banReason,
 };
+const cnsStatusSelection = sql<{
+  status: string;
+  restrictions: string[];
+  reasonCode: string | null;
+  automated: boolean;
+  since: string | null;
+  expiresAt: string | null;
+} | null>`(select json_build_object(
+  'status', ${authIdentities.cnsStatus},
+  'restrictions', ${authIdentities.cnsRestrictions},
+  'reasonCode', ${authIdentities.cnsStatusReason},
+  'automated', ${authIdentities.cnsStatusAutomated},
+  'since', ${authIdentities.cnsStatusSince},
+  'expiresAt', ${authIdentities.cnsStatusExpiresAt}
+) from ${authIdentities}
+where ${authIdentities.userId} = ${users.id}
+  and ${authIdentities.deletedAt} is null
+  and ${authIdentities.cnsStatus} <> 'active'
+  and (${authIdentities.cnsStatusExpiresAt} is null or ${authIdentities.cnsStatusExpiresAt} > now()))`;
 const canModerateAccount = (viewer: { id: string; role: string }, target: { id: string }) =>
   viewer.role === "admin" && viewer.id !== target.id;
 const postFields = {
@@ -81,7 +100,11 @@ const postFields = {
   kind: sql<"Post" | "Reply">`case when ${posts.parentId} is null then 'Post' else 'Reply' end`,
   time: posts.createdAt,
 };
-const formatUser = <User extends { handle: string }>(user: User) => ({ ...user, handle: `@${user.handle}` });
+const formatUser = <User extends { handle: string; badges?: StoredBadge[] }>(user: User) => ({
+  ...user,
+  handle: `@${user.handle}`,
+  ...(user.badges && { badges: resolveBadges(user.badges) }),
+});
 const userSearch = (term: string) =>
   term ? sql`strpos(lower(${users.handle} || ' ' || ${users.displayName}), ${term}) > 0` : undefined;
 
@@ -130,6 +153,7 @@ router.get("/user/:id", async (req, res) => {
     ...publicProfileSelection,
     github: githubProfileSelection,
     avatarUrl: userSelection.avatarUrl,
+    cnsStatus: cnsStatusSelection,
     colour: users.colour,
     updatedAt: users.updatedAt,
   }).from(users).leftJoin(githubConnections, eq(githubConnections.userId, users.id)).where(eq(users.id, id));
@@ -273,6 +297,7 @@ router.get("/users", async (req, res) => {
   const rows = await db.select({
     ...userFields,
     avatarUrl: userSelection.avatarUrl,
+    cnsStatus: cnsStatusSelection,
     bio: users.bio,
     pronouns: users.pronouns,
     github: githubProfileSelection,
@@ -740,14 +765,61 @@ router.patch("/users/roles", async (req, res) => {
 router.get("/badge-options", async (req, res) => {
   const viewer = await requireStaff(req);
   if (viewer.role !== "admin") throw new AuthError(403, "admin_required");
-  res.json({ icons: badgeIcons, presets: badgePresets });
+  res.json({ presets: badgePresets });
 });
 
+const badgeKey = z.enum(badgeKeys);
 const badgeChange = z.discriminatedUnion("action", [
-  badgeDetails.extend({ action: z.literal("add") }),
+  z.strictObject({ action: z.literal("add"), key: badgeKey }),
   z.strictObject({ action: z.literal("remove"), id: z.uuid() }),
 ]);
+const bulkBadgeChange = z.strictObject({
+  ids: userIds,
+  action: z.enum(["add", "remove"]),
+  key: badgeKey,
+});
 const maxProfileBadges = 10;
+
+router.patch("/users/badges", async (req, res) => {
+  const viewer = await requireAdminWrite(req);
+  const input = bulkBadgeChange.safeParse(req.body);
+  if (!input.success) throw new AuthError(400, "invalid_badge");
+  const { action, key } = input.data;
+  const ids = [...new Set(input.data.ids.map((id) => id.toLowerCase()))];
+
+  const result = await db.transaction(async (tx) => {
+    const locked = await tx.select(userFields).from(users)
+      .where(inArray(users.id, [...new Set([viewer.id, ...ids])])).orderBy(users.id).for("update");
+    const actor = locked.find((user) => user.id === viewer.id);
+    if (actor?.role !== "admin" || actor.bannedAt) throw new AuthError(403, "admin_required");
+    const targets = locked.filter((user) => ids.includes(user.id));
+    if (targets.length !== ids.length) throw new AuthError(404, "user_not_found");
+
+    const changed: { id: string; badges: StoredBadge[] }[] = [];
+    let skipped = 0;
+    for (const target of targets) {
+      const has = hasBadgeKey(target.badges, key);
+      if (action === "add") {
+        if (has) continue;
+        if (target.badges.length >= maxProfileBadges) {
+          skipped++;
+          continue;
+        }
+        changed.push({ id: target.id, badges: [...target.badges, { id: randomUUID(), key }] });
+      } else if (has) {
+        changed.push({ id: target.id, badges: target.badges.filter((badge) => !("key" in badge && badge.key === key)) });
+      }
+    }
+    const handles = new Map(targets.map((user) => [user.id, user.handle]));
+    for (const { id, badges } of changed) await tx.update(users).set({ badges }).where(eq(users.id, id));
+    if (changed.length) await tx.insert(moderationActivity).values(changed.map(({ id }) => ({
+      actorId: actor.id, actorHandle: actor.handle, targetId: id, targetHandle: handles.get(id) ?? "",
+      action: action === "add" ? "addBadge" : "removeBadge", detail: key,
+    })));
+    return { users: changed.map(({ id, badges }) => ({ id, badges: resolveBadges(badges) })), skipped };
+  });
+  res.json(result);
+});
 
 router.patch("/users/:id/badges", async (req, res) => {
   const viewer = await requireAdminWrite(req);
@@ -767,14 +839,14 @@ router.patch("/users/:id/badges", async (req, res) => {
     if (!target) throw new AuthError(404, "user_not_found");
 
     if (change.action === "add") {
-      const { icon, tooltip } = change;
-      if (target.badges.some((badge) => badge.icon === icon && badge.tooltip === tooltip)) return target.badges;
+      const key: BadgeKey = change.key;
+      if (hasBadgeKey(target.badges, key)) return target.badges;
       if (target.badges.length >= maxProfileBadges) throw new AuthError(400, "badge_limit_reached");
-      const updated = [...target.badges, { id: randomUUID(), icon, tooltip }];
+      const updated = [...target.badges, { id: randomUUID(), key }];
       await tx.update(users).set({ badges: updated }).where(eq(users.id, id));
       await tx.insert(moderationActivity).values({
         actorId: actor.id, actorHandle: actor.handle, targetId: id, targetHandle: target.handle,
-        action: "addBadge", detail: `${icon}: ${tooltip}`,
+        action: "addBadge", detail: key,
       });
       return updated;
     }
@@ -785,11 +857,11 @@ router.patch("/users/:id/badges", async (req, res) => {
     await tx.update(users).set({ badges: updated }).where(eq(users.id, id));
     await tx.insert(moderationActivity).values({
       actorId: actor.id, actorHandle: actor.handle, targetId: id, targetHandle: target.handle,
-      action: "removeBadge", detail: `${removed.icon}: ${removed.tooltip}`,
+      action: "removeBadge", detail: "key" in removed ? removed.key : `${removed.icon}: ${removed.tooltip}`,
     });
     return updated;
   });
-  res.json({ badges });
+  res.json({ badges: resolveBadges(badges) });
 });
 
 export default router;

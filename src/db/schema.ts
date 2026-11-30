@@ -1,7 +1,7 @@
 import type { BannerCrop } from "../storage/banner-crop.ts";
 import type { KlipyGif } from "../storage/klipy.ts";
 import type { PollDefinition } from "../poll-schema.ts";
-import type { ProfileBadge } from "../profile-badges.ts";
+import type { StoredBadge } from "../profile-badges.ts";
 import type { Voice } from "../storage/voice-selection.ts";
 import type { PaintDefinition } from "../paint-schema.ts";
 import { sql } from "drizzle-orm";
@@ -26,7 +26,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 
-export const userRole = pgEnum("user_role", ["admin", "moderator", "og", "user"]);
+export const userRole = pgEnum("user_role", ["admin", "moderator", "user"]);
 
 export const notificationKind = pgEnum("notification_kind", [
   "like",
@@ -61,7 +61,7 @@ export const users = pgTable(
   {
     id: uuid().defaultRandom().primaryKey(),
     role: userRole().notNull().default("user"),
-    badges: jsonb().$type<ProfileBadge[]>().notNull().default([]),
+    badges: jsonb().$type<StoredBadge[]>().notNull().default([]),
     approvedAt: timestamp("approved_at", { withTimezone: true, precision: 3 }),
     bannedAt: timestamp("banned_at", { withTimezone: true, precision: 3 }),
     banReason: text("ban_reason"),
@@ -359,11 +359,27 @@ export const authIdentities = pgTable(
       .defaultNow(),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     sessionVersion: integer("session_version").notNull().default(0),
+    lastSignInAt: timestamp("last_sign_in_at", { withTimezone: true }).notNull().defaultNow(),
+    cnsStatus: text("cns_status").notNull().default("active"),
+    cnsRestrictions: text("cns_restrictions").array().notNull().default(sql`'{}'::text[]`),
+    cnsStatusReason: text("cns_status_reason"),
+    cnsStatusAutomated: boolean("cns_status_automated").notNull().default(false),
+    cnsStatusSince: timestamp("cns_status_since", { withTimezone: true }),
+    cnsStatusExpiresAt: timestamp("cns_status_expires_at", { withTimezone: true }),
+    cnsStatusUpdatedAt: timestamp("cns_status_updated_at", { withTimezone: true }),
   },
   (table) => [
     unique("auth_identity_subject_unique").on(table.issuer, table.subject),
   ],
 );
+
+export const cnsWebhookEvents = pgTable("cns_webhook_events", {
+  eventId: text("event_id").primaryKey(),
+  type: text().notNull(),
+  receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index("cns_webhook_events_received_idx").on(table.receivedAt),
+]);
 
 export const authSessions = pgTable("auth_sessions", {
   tokenHash: text("token_hash").primaryKey(),
@@ -427,10 +443,28 @@ export const posts = pgTable(
   ],
 );
 
+export type DraftGif = KlipyGif & { previewUrl: string; width?: number; height?: number };
+export type DraftPoll = { title: string; options: string[]; anonymous: boolean };
+
+export const postDrafts = pgTable("post_drafts", {
+  id: uuid().defaultRandom().primaryKey(),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  content: text().notNull().default(""),
+  gif: jsonb().$type<DraftGif>(),
+  poll: jsonb().$type<DraftPoll>(),
+  imageIds: uuid("image_ids").array().notNull().default(sql`'{}'::uuid[]`),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index("post_drafts_user_idx").on(table.userId, table.updatedAt.desc()),
+  index("post_drafts_updated_idx").on(table.updatedAt),
+]);
+
 export const postImages = pgTable("post_images", {
   id: uuid().defaultRandom().primaryKey(),
   uploaderId: uuid("uploader_id").notNull().references(() => users.id, { onDelete: "cascade" }),
   postId: uuid("post_id").references(() => posts.id, { onDelete: "cascade" }),
+  draftId: uuid("draft_id").references(() => postDrafts.id, { onDelete: "cascade" }),
   // Legacy rows and deployments without R2 keep bytes here; everything else lives in R2.
   data: dmBlob(),
   objectKey: text("object_key").unique(),
@@ -438,6 +472,7 @@ export const postImages = pgTable("post_images", {
 }, (table) => [
   check("post_images_one_image", sql`num_nonnulls(${table.data}, ${table.objectKey}) = 1`),
   index("post_images_post_idx").on(table.postId),
+  index("post_images_draft_idx").on(table.draftId).where(sql`${table.draftId} IS NOT NULL`),
   index("post_images_draft_uploader_idx").on(table.uploaderId).where(sql`${table.postId} IS NULL`),
   index("post_images_draft_expiry_idx").on(table.expiresAt).where(sql`${table.postId} IS NULL`),
 ]);

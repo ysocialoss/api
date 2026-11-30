@@ -178,6 +178,9 @@ test("GitHub links are session-bound and publish only verified contribution data
     assert.deepEqual(await refresh.json(), { github });
     assert.equal((await call("/api/github/refresh", { method: "POST", headers: owner.headers })).status, 429);
     assert.deepEqual((await publicProfile()).github, github);
+    const card = (await (await call("/api/profiles/github_owner/card")).json()).profile;
+    assert.deepEqual(card.github, { contributionCount: 29 });
+    assert.deepEqual(card.badges.map(({ key, tooltip }) => [key, tooltip]), [["custom", "Bug hunter"]]);
     const details = await call("/api/admin/user/" + owner.id, { headers: staff.headers });
     assert.deepEqual((await details.json()).github, github);
     const list = await call("/api/admin/users", { headers: staff.headers });

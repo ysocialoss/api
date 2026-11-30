@@ -36,6 +36,7 @@ export async function collectExport(userId: string) {
           from post_edits e where e.post_id = p.id), '[]') as edits,
         coalesce((select json_agg(t.topic) from post_topics t where t.post_id = p.id), '[]') as topics
       from posts p where p.author_id = ${id} order by p.created_at`),
+    "drafts.json": await rows(sql`select id, content, gif, poll, image_ids, created_at, updated_at from post_drafts where user_id = ${id} order by created_at`),
     "connections.json": await rows(sql`select provider, external_id, username, display_name, profile_url, display_on_profile, created_at from connections where user_id = ${id}`),
     "github.json": await rows(sql`select github_id, login, contribution_count, display_on_profile, checked_at from github_connections where user_id = ${id}`),
     "domains.json": await rows(sql`select domain, verified_at, display_on_profile, created_at from user_domains where user_id = ${id}`),

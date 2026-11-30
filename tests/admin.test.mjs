@@ -61,7 +61,7 @@ test("staff sessions can read admin data and role changes take effect on the nex
       assert.equal(response.status, 401);
     }
 
-    for (const role of ["user", "admin", "moderator", "og"]) {
+    for (const role of ["user", "admin", "moderator"]) {
       await database.pool.query("UPDATE users SET role = $1 WHERE id = $2", [role, user.id]);
       const allowed = role === "admin" || role === "moderator";
       if (allowed) {
@@ -173,7 +173,7 @@ test("staff sessions can read admin data and role changes take effect on the nex
       });
     await database.pool.query("UPDATE users SET role = 'moderator' WHERE id = $1", [user.id]);
     assert.equal((await approve(headers)).status, 403);
-    await database.pool.query("UPDATE users SET role = 'og' WHERE id = $1", [user.id]);
+    await database.pool.query("UPDATE users SET role = 'user' WHERE id = $1", [user.id]);
     assert.equal((await approve(staffHeaders, env.ADMIN_ORIGIN + "-invalid")).status, 403);
     assert.equal((await approve()).status, 204);
     assert.equal((await approve()).status, 204);
@@ -242,33 +242,37 @@ test("staff sessions can read admin data and role changes take effect on the nex
     };
     const adminProfile = await publicBadgeProfile("ytest");
     assert.equal(Object.hasOwn(adminProfile, "isAdmin"), false);
-    assert.equal(adminProfile.isOg, false);
+    assert.equal(Object.hasOwn(adminProfile, "isOg"), false);
     assert.deepEqual(adminProfile.badges, []);
     const optionsResponse = await fetch(base + "/api/admin/badge-options", { headers: staffHeaders });
     assert.equal(optionsResponse.status, 200);
     const options = await optionsResponse.json();
-    assert.ok(options.presets.every(({ icon }) => options.icons.includes(icon)));
-    const developerPreset = options.presets.find(({ label }) => label === "Developer");
-    assert.deepEqual(developerPreset, { label: "Developer", icon: "terminal", tooltip: "Developed this" });
-    assert.ok(options.icons.includes("bike"));
+    assert.deepEqual(options.presets.map(({ key }) => key),
+      ["moderator", "developer", "og", "bug-hunter", "community-contributor", "event-winner"]);
+    assert.deepEqual(options.presets.filter(({ rare }) => rare).map(({ key }) => key), ["moderator", "developer"]);
+    const developerPreset = options.presets.find(({ key }) => key === "developer");
+    assert.deepEqual(developerPreset, {
+      key: "developer", label: "Developer", tooltip: "Developed this", rare: true,
+    });
     const icon = await fetch(base + "/api/profiles/badge-icons/bike");
     assert.equal(icon.status, 200);
     assert.match(icon.headers.get("content-type"), /^image\/svg\+xml/);
     assert.match(await icon.text(), /lucide-bike/);
 
-    const add = { action: "add", icon: "bike", tooltip: "Organized a group ride" };
+    const add = { action: "add", key: "event-winner" };
     assert.equal((await changeBadge(add, headers)).status, 403);
-    assert.equal((await changeBadge({ ...add, icon: "unknown-icon" })).status, 400);
-    assert.equal((await changeBadge({ ...add, tooltip: " " })).status, 400);
+    assert.equal((await changeBadge({ ...add, key: "unknown" })).status, 400);
+    assert.equal((await changeBadge({ action: "add", icon: "bike", tooltip: "Organized a group ride" })).status, 400);
     const assigned = await changeBadge(add);
     assert.equal(assigned.status, 200);
     const { badges: [badge] } = await assigned.json();
-    assert.equal(badge.tooltip, add.tooltip);
-    assert.equal(badge.icon, add.icon);
+    assert.deepEqual({ ...badge, id: undefined }, {
+      id: undefined, key: "event-winner", label: "Event Winner", icon: null,
+      tooltip: "Won a community event", rare: false,
+    });
     assert.deepEqual((await changeBadge(add).then(response => response.json())).badges, [badge]);
     const decorated = await publicBadgeProfile("staff_test");
     assert.equal(Object.hasOwn(decorated, "isAdmin"), false);
-    assert.equal(decorated.isOg, true);
     assert.deepEqual(decorated.badges, [badge]);
     assert.deepEqual((await list("q=staff_test")).users[0].badges, [badge]);
     const removed = await changeBadge({ action: "remove", id: badge.id });
@@ -280,35 +284,62 @@ test("staff sessions can read admin data and role changes take effect on the nex
     assert.deepEqual(
       badgeEntries.filter(({ action }) => action === "addBadge" || action === "removeBadge")
         .map(({ action, detail }) => [action, detail]).sort(),
-      [["addBadge", "bike: Organized a group ride"], ["removeBadge", "bike: Organized a group ride"]],
+      [["addBadge", "event-winner"], ["removeBadge", "event-winner"]],
     );
 
-    const developerBadge = await changeBadge({
-      action: "add", icon: developerPreset.icon, tooltip: developerPreset.tooltip,
-    });
+    const developerBadge = await changeBadge({ action: "add", key: "developer" });
     assert.equal(developerBadge.status, 200);
     const { badges: assignedDeveloperBadges } = await developerBadge.json();
     assert.deepEqual((await publicBadgeProfile("staff_test")).badges, assignedDeveloperBadges);
     assert.equal(assignedDeveloperBadges[0].tooltip, "Developed this");
+    assert.equal(assignedDeveloperBadges[0].rare, true);
 
-    for (let number = 1; number <= 8; number++) {
-      assert.equal((await changeBadge({ ...add, tooltip: "Badge " + number })).status, 200);
-    }
-    const finalAdds = ["Final badge A", "Final badge B"].map((tooltip) => ({ ...add, tooltip }));
+    const legacy = Array.from({ length: 8 }, (_, number) => ({ id: randomUUID(), icon: "bike", tooltip: "Badge " + (number + 1) }));
+    await database.pool.query("UPDATE users SET badges = badges || $1::jsonb WHERE id = $2", [JSON.stringify(legacy), user.id]);
+    const legacyProfile = await publicBadgeProfile("staff_test");
+    assert.deepEqual(legacyProfile.badges.slice(1, 3).map(({ key, label, icon, rare }) => ({ key, label, icon, rare })), [
+      { key: "custom", label: "Badge 1", icon: "bike", rare: false },
+      { key: "custom", label: "Badge 2", icon: "bike", rare: false },
+    ]);
+    const finalAdds = [{ action: "add", key: "og" }, { action: "add", key: "bug-hunter" }];
     const results = await Promise.all(finalAdds.map((change) => changeBadge(change)));
     assert.deepEqual(results.map(({ status }) => status).sort(), [200, 400]);
     const rejected = results.findIndex(({ status }) => status === 400);
     assert.deepEqual(await results[rejected].json(), { error: "badge_limit_reached" });
     const fullProfile = await publicBadgeProfile("staff_test");
     assert.equal(fullProfile.badges.length, 10);
-    assert.ok(!fullProfile.badges.some(({ tooltip }) => tooltip === finalAdds[rejected].tooltip));
-    assert.equal((await changeBadge(finalAdds[1 - rejected])).status, 200);
+    assert.ok(!fullProfile.badges.some(({ key }) => key === finalAdds[rejected].key));
+
+    const bulkBadge = (change, cookie = staffHeaders) => fetch(base + "/api/admin/users/badges", {
+      method: "PATCH",
+      headers: { ...cookie, Origin: env.ADMIN_ORIGIN, "Content-Type": "application/json" },
+      body: JSON.stringify(change),
+    });
+    const bulkIds = [first.users[0].id, second.users[0].id];
+    assert.equal((await bulkBadge({ ids: bulkIds, action: "add", key: "og" }, headers)).status, 403);
+    assert.equal((await bulkBadge({ ids: bulkIds, action: "add", key: "unknown" })).status, 400);
+    assert.equal((await bulkBadge({ ids: [], action: "add", key: "og" })).status, 400);
+    assert.equal((await bulkBadge({ ids: [...bulkIds, randomUUID()], action: "add", key: "og" })).status, 404);
+    const bulkAdded = await bulkBadge({ ids: bulkIds, action: "add", key: "og" });
+    assert.equal(bulkAdded.status, 200);
+    const bulkResult = await bulkAdded.json();
+    assert.equal(bulkResult.skipped, 0);
+    assert.deepEqual(bulkResult.users.map(({ id }) => id).sort(), [...bulkIds].sort());
+    assert.ok(bulkResult.users.every(({ badges }) => badges.length === 1 && badges[0].key === "og"));
+    assert.deepEqual(await bulkBadge({ ids: bulkIds, action: "add", key: "og" }).then(response => response.json()), { users: [], skipped: 0 });
+    const bulkLimited = await bulkBadge({ ids: [user.id, bulkIds[0]], action: "add", key: "moderator" }).then(response => response.json());
+    assert.equal(bulkLimited.skipped, 1);
+    assert.deepEqual(bulkLimited.users.map(({ id }) => id), [bulkIds[0]]);
+    const bulkRemoved = await bulkBadge({ ids: bulkIds, action: "remove", key: "og" }).then(response => response.json());
+    assert.deepEqual(bulkRemoved.users.map(({ id }) => id).sort(), [...bulkIds].sort());
+    assert.ok(bulkRemoved.users.every(({ badges }) => badges.every(({ key }) => key !== "og")));
+    assert.equal((await publicBadgeProfile("staff_test")).badges.length, 10);
 
     assert.equal((await update(ids, "moderator", staffHeaders, "https://other.invalid")).status, 403);
     assert.equal((await update(ids, "unknown")).status, 400);
     assert.equal((await update([...ids, randomUUID()], "moderator")).status, 404);
     assert.equal((await update([...ids, developmentAdmin.id], "moderator")).status, 409);
-    assert.equal((await list("q=staff_test")).users[0].role, "og");
+    assert.equal((await list("q=staff_test")).users[0].role, "user");
     const changed = await update(ids, "moderator");
     assert.equal(changed.status, 200);
     const changedUsers = (await changed.json()).users;
@@ -317,7 +348,7 @@ test("staff sessions can read admin data and role changes take effect on the nex
     assert.ok((await list("q=bulk", headers)).users.every((row) => !row.canEditRole));
     assert.equal((await update([ids[1]], "admin", headers)).status, 403);
     assert.equal((await update([user.id], "admin")).status, 200);
-    const protectSelf = await update([user.id], "og", headers);
+    const protectSelf = await update([user.id], "user", headers);
     assert.equal((await protectSelf.json()).error, "own_role_protected");
     assert.equal((await update([developmentAdmin.id], "moderator", headers)).status, 200);
     assert.equal((await update([developmentAdmin.id], "admin", headers)).status, 200);
@@ -336,6 +367,25 @@ test("staff sessions can read admin data and role changes take effect on the nex
       assert.equal(response.status, 200);
       return response.json();
     };
+    const listedStatus = async () => (await list("q=staff_test")).users.find((entry) => entry.id === user.id).cnsStatus;
+    assert.equal((await details()).cnsStatus, null);
+    assert.equal(await listedStatus(), null);
+    await database.pool.query(
+      `UPDATE auth_identities SET cns_status = 'suspended', cns_restrictions = ARRAY['avatar_change'], cns_status_reason = 'abuse',
+        cns_status_automated = true, cns_status_expires_at = now() + interval '1 day' WHERE user_id = $1`,
+      [user.id],
+    );
+    for (const status of [(await details()).cnsStatus, await listedStatus()]) {
+      assert.equal(status.status, "suspended");
+      assert.deepEqual(status.restrictions, ["avatar_change"]);
+      assert.equal(status.reasonCode, "abuse");
+      assert.equal(status.automated, true);
+      assert.ok(Date.parse(status.expiresAt) > Date.now());
+    }
+    await database.pool.query("UPDATE auth_identities SET cns_status_expires_at = now() - interval '1 minute' WHERE user_id = $1", [user.id]);
+    assert.equal((await details()).cnsStatus, null);
+    assert.equal(await listedStatus(), null);
+    await database.pool.query("UPDATE auth_identities SET cns_status = 'active', cns_status_expires_at = NULL WHERE user_id = $1", [user.id]);
     const editProfile = (id, action, value, cookie = staffHeaders) =>
       fetch(base + "/api/admin/users/" + id + "/profile", {
         method: "PATCH",
@@ -511,7 +561,7 @@ test("staff sessions can read admin data and role changes take effect on the nex
     for (const action of ["changeBio", "changeName"]) {
       assert.equal(entries.filter(entry => entry.action === action && entry.targetId === ids[1]).length, 1);
     }
-    assert.ok(entries.some(entry => entry.action === "changeRole" && entry.targetId === user.id && entry.detail === "og → moderator"));
+    assert.ok(entries.some(entry => entry.action === "changeRole" && entry.targetId === user.id && entry.detail === "user → moderator"));
 
     const fetchHttp = globalThis.fetch;
     const tokenEndpoint = "https://provider.test/token";

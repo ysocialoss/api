@@ -582,6 +582,27 @@
       "when": 1795800100000,
       "tag": "0082_dm_owners",
       "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "7",
+      "when": 1795800200000,
+      "tag": "0083_cns_webhooks",
+      "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "7",
+      "when": 1795800300000,
+      "tag": "0084_post_drafts",
+      "breakpoints": true
+    },
+    {
+      "idx": 85,
+      "version": "7",
+      "when": 1795800400000,
+      "tag": "0085_profile_badge_keys",
+      "breakpoints": true
     }
   ]
 }

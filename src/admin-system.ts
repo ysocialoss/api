@@ -120,7 +120,7 @@ async function community() {
       count(*) filter (where banned_at is not null) as banned,
       count(*) filter (where role = 'admin') as admins,
       count(*) filter (where role = 'moderator') as moderators,
-      count(*) filter (where role = 'og') as ogs,
+      count(*) filter (where badges @> '[{"key": "og"}]'::jsonb) as ogs,
       count(*) filter (where created_at >= now() - interval '7 days') as signups_7d,
       (select count(*) from posts) as posts,
       (select count(*) from posts where parent_id is null) as top_level,

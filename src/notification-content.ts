@@ -3,14 +3,14 @@ import type { notifications } from "./db/schema.ts";
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 const descriptions = {
-  like: "liked your post",
-  repost: "reposted your post",
-  friends_repost: "reposted your post to friends",
-  quote: "quoted your post",
-  reply: "replied to your post",
-  follow: "followed you",
-  friend: "is now your friend",
-  mention: "mentioned you in a post",
+  like: (target: string) => `liked your ${target}`,
+  repost: (target: string) => `reposted your ${target}`,
+  friends_repost: (target: string) => `reposted your ${target} to friends`,
+  quote: () => "quoted your post",
+  reply: () => "replied to your post",
+  follow: () => "followed you",
+  friend: () => "is now your friend",
+  mention: () => "mentioned you in a post",
 };
 
 export function notificationPreview(content: string, hasGif = false, hasVoice = false) {
@@ -23,13 +23,14 @@ export function notificationPreview(content: string, hasGif = false, hasVoice = 
     : text;
 }
 
-export function pushNotificationContent({ notification, actor, content, hideContent, hasGif, hasVoice, group = null }: {
+export function pushNotificationContent({ notification, actor, content, hideContent, hasGif, hasVoice, onReply = false, group = null }: {
   notification: Pick<typeof notifications.$inferSelect, "id" | "kind" | "conversationId" | "postId" | "recipientId">;
   actor: { displayName: string; handle: string; avatarUrl: string | null };
   content: string | null;
   hideContent: boolean;
   hasGif: boolean;
   hasVoice: boolean;
+  onReply?: boolean;
   /** The group's name ("" when unnamed) for group chats, null for direct chats. */
   group?: string | null;
 }) {
@@ -46,7 +47,7 @@ export function pushNotificationContent({ notification, actor, content, hideCont
       ...(kind === "dm_message" && !hideContent ? { chatRecipient: notification.recipientId } : {}),
     };
   }
-  const summary = `${actor.displayName || actor.handle} ${descriptions[kind]}`;
+  const summary = `${actor.displayName || actor.handle} ${descriptions[kind](onReply ? "reply" : "post")}`;
   const preview = !hideContent && (kind === "reply" || kind === "mention") && content !== null
     ? notificationPreview(content, hasGif, hasVoice)
     : null;
