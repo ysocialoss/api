@@ -11,6 +11,8 @@ const blank = <T extends z.ZodType>(schema: T) =>
 export const env = z
   .object({
     KLIPY_API_KEY: z.string().optional(),
+    TRANSLATE_URL: blank(z.url({ protocol: /^https?$/ })),
+    TRANSLATE_API_KEY: blank(z.string()),
     NSFW_CHECK_URL: z.url({ protocol: /^https?$/ }).optional(),
     R2: z.preprocess(() => process.env, r2ConfigSchema),
     PUSH: z.preprocess(() => process.env, pushConfigSchema),
