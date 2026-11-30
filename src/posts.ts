@@ -187,7 +187,7 @@ async function createPost({
           .where(claimable).orderBy(postImages.id).for("update");
         if (images.length !== input.attachmentIds.length)
           throw new AuthError(400, "invalid_post_image_selection");
-        await tx.update(postImages).set({ postId: saved.id })
+        await tx.update(postImages).set({ postId: saved.id, draftId: null })
           .where(inArray(postImages.id, images.map(({ id }) => id)));
       }
       if (voice) await tx.delete(mediaDeletions).where(eq(mediaDeletions.key, voice.key));

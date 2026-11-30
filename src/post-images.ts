@@ -90,7 +90,7 @@ router.use((_req, res, next) => {
   res.set("Cache-Control", "no-store");
   next();
 });
-const draft = isNull(postImages.postId);
+const draft = and(isNull(postImages.postId), isNull(postImages.draftId));
 export const postImageUploadBody = express.raw({ type: "application/octet-stream", limit: maxUploadBytes, inflate: false });
 
 export async function processPostImage<T>(
@@ -153,7 +153,7 @@ router.get("/:id", async (req, res) => {
   const viewerId = await readViewerId(req);
   const [owned] = viewerId ? await db.select(storedImage).from(postImages)
     .innerJoin(users, eq(users.id, postImages.uploaderId))
-    .where(and(eq(postImages.id, id.data), eq(postImages.uploaderId, viewerId), draft,
+    .where(and(eq(postImages.id, id.data), eq(postImages.uploaderId, viewerId), isNull(postImages.postId),
       gt(postImages.expiresAt, new Date()), isNull(users.bannedAt))) : [];
   if (!owned) throw new AuthError(404, "post_image_not_found");
   await sendPostImage(res, owned);
