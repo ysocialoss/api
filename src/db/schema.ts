@@ -468,9 +468,14 @@ export const postImages = pgTable("post_images", {
   // Legacy rows and deployments without R2 keep bytes here; everything else lives in R2.
   data: dmBlob(),
   objectKey: text("object_key").unique(),
+  width: integer(),
+  height: integer(),
+  blurhash: text(),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 }, (table) => [
   check("post_images_one_image", sql`num_nonnulls(${table.data}, ${table.objectKey}) = 1`),
+  check("post_images_dimensions", sql`(${table.width} IS NULL AND ${table.height} IS NULL) OR (${table.width} > 0 AND ${table.height} > 0)`),
+  check("post_images_blurhash_length", sql`${table.blurhash} IS NULL OR char_length(${table.blurhash}) BETWEEN 6 AND 40`),
   index("post_images_post_idx").on(table.postId),
   index("post_images_draft_idx").on(table.draftId).where(sql`${table.draftId} IS NOT NULL`),
   index("post_images_draft_uploader_idx").on(table.uploaderId).where(sql`${table.postId} IS NULL`),

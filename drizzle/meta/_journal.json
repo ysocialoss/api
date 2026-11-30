@@ -603,6 +603,13 @@
       "when": 1795800400000,
       "tag": "0085_profile_badge_keys",
       "breakpoints": true
+    },
+    {
+      "idx": 86,
+      "version": "7",
+      "when": 1795800500000,
+      "tag": "0086_post_image_metadata",
+      "breakpoints": true
     }
   ]
 }
