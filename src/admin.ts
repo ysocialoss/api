@@ -66,6 +66,25 @@ const userFields = {
   bannedAt: users.bannedAt,
   banReason: users.banReason,
 };
+const cnsStatusSelection = sql<{
+  status: string;
+  restrictions: string[];
+  reasonCode: string | null;
+  automated: boolean;
+  since: string | null;
+  expiresAt: string | null;
+} | null>`(select json_build_object(
+  'status', ${authIdentities.cnsStatus},
+  'restrictions', ${authIdentities.cnsRestrictions},
+  'reasonCode', ${authIdentities.cnsStatusReason},
+  'automated', ${authIdentities.cnsStatusAutomated},
+  'since', ${authIdentities.cnsStatusSince},
+  'expiresAt', ${authIdentities.cnsStatusExpiresAt}
+) from ${authIdentities}
+where ${authIdentities.userId} = ${users.id}
+  and ${authIdentities.deletedAt} is null
+  and ${authIdentities.cnsStatus} <> 'active'
+  and (${authIdentities.cnsStatusExpiresAt} is null or ${authIdentities.cnsStatusExpiresAt} > now()))`;
 const canModerateAccount = (viewer: { id: string; role: string }, target: { id: string }) =>
   viewer.role === "admin" && viewer.id !== target.id;
 const postFields = {
@@ -130,6 +149,7 @@ router.get("/user/:id", async (req, res) => {
     ...publicProfileSelection,
     github: githubProfileSelection,
     avatarUrl: userSelection.avatarUrl,
+    cnsStatus: cnsStatusSelection,
     colour: users.colour,
     updatedAt: users.updatedAt,
   }).from(users).leftJoin(githubConnections, eq(githubConnections.userId, users.id)).where(eq(users.id, id));
@@ -273,6 +293,7 @@ router.get("/users", async (req, res) => {
   const rows = await db.select({
     ...userFields,
     avatarUrl: userSelection.avatarUrl,
+    cnsStatus: cnsStatusSelection,
     bio: users.bio,
     pronouns: users.pronouns,
     github: githubProfileSelection,

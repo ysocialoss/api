@@ -336,6 +336,25 @@ test("staff sessions can read admin data and role changes take effect on the nex
       assert.equal(response.status, 200);
       return response.json();
     };
+    const listedStatus = async () => (await list("q=staff_test")).users.find((entry) => entry.id === user.id).cnsStatus;
+    assert.equal((await details()).cnsStatus, null);
+    assert.equal(await listedStatus(), null);
+    await database.pool.query(
+      `UPDATE auth_identities SET cns_status = 'suspended', cns_restrictions = ARRAY['avatar_change'], cns_status_reason = 'abuse',
+        cns_status_automated = true, cns_status_expires_at = now() + interval '1 day' WHERE user_id = $1`,
+      [user.id],
+    );
+    for (const status of [(await details()).cnsStatus, await listedStatus()]) {
+      assert.equal(status.status, "suspended");
+      assert.deepEqual(status.restrictions, ["avatar_change"]);
+      assert.equal(status.reasonCode, "abuse");
+      assert.equal(status.automated, true);
+      assert.ok(Date.parse(status.expiresAt) > Date.now());
+    }
+    await database.pool.query("UPDATE auth_identities SET cns_status_expires_at = now() - interval '1 minute' WHERE user_id = $1", [user.id]);
+    assert.equal((await details()).cnsStatus, null);
+    assert.equal(await listedStatus(), null);
+    await database.pool.query("UPDATE auth_identities SET cns_status = 'active', cns_status_expires_at = NULL WHERE user_id = $1", [user.id]);
     const editProfile = (id, action, value, cookie = staffHeaders) =>
       fetch(base + "/api/admin/users/" + id + "/profile", {
         method: "PATCH",
