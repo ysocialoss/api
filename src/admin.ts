@@ -8,7 +8,7 @@ import adminChangelog from "./admin-changelog.ts";
 import adminSystem from "./admin-system.ts";
 import adminReports, { openReportCount } from "./admin-reports.ts";
 import { db } from "./db/index.ts";
-import { authIdentities, githubConnections, moderationActivity, pollVotes, postImageFlags, postImages, posts, userRole, users } from "./db/schema.ts";
+import { authIdentities, githubConnections, invites, moderationActivity, pollVotes, postImageFlags, postImages, posts, userRole, users } from "./db/schema.ts";
 import { githubProfileSelection, publicProfileSelection, userSelection } from "./user-data.ts";
 import { clearProfileMedia, flushMediaDeletions, queueDeletion, replaceProfileMedia } from "./storage/media-lifecycle.ts";
 import { affectedPostIds, publishAccountChange, publishLiveChange, publishWaitlistChange } from "./live-events.ts";
@@ -26,6 +26,7 @@ import { hasTooManyBlankLines } from "./blank-lines.ts";
 import { imageFlagCutoff, maxPostImages, postImageUploadBody, processPostImage, savePostImage, sendPostImage, storedImage } from "./post-images.ts";
 import { stageAvatarUpload, stageBannerUpload } from "./storage/profile-upload.ts";
 import { randomUUID } from "node:crypto";
+import { effectiveInviteAllowance, inviteUsage } from "./invites.ts";
 
 const router = Router();
 router.use((_req, res, next) => {
@@ -158,8 +159,18 @@ router.get("/user/:id", async (req, res) => {
     updatedAt: users.updatedAt,
   }).from(users).leftJoin(githubConnections, eq(githubConnections.userId, users.id)).where(eq(users.id, id));
   if (!user) throw new AuthError(404, "user_not_found");
+  const [[allowanceRow], used, [invitedBy]] = await Promise.all([
+    db.select({ override: users.inviteAllowance }).from(users).where(eq(users.id, id)),
+    inviteUsage(db, id),
+    db.select({ id: users.id, handle: users.handle }).from(invites)
+      .innerJoin(users, eq(users.id, invites.inviterId)).where(eq(invites.redeemedBy, id)),
+  ]);
+  const override = allowanceRow?.override ?? null;
+  const allowance = effectiveInviteAllowance(override);
   res.json({
     ...formatUser(user), kind: "user",
+    invites: { allowance, override, used, remaining: Math.max(0, allowance - used), invitedBy: invitedBy ?? null },
+    canEditInvites: viewer.role === "admin",
     canEditProfile: viewer.role === "admin",
     canEditBadges: viewer.role === "admin",
     canModerateAccount: canModerateAccount(viewer, user),
@@ -376,6 +387,31 @@ router.patch("/users/:id/account", async (req, res) => {
     await publishAccountChange(tx, target.id);
     if (action !== "remove") await publishUserPostVisibility(tx, target.id);
     if (!target.approvedAt) await publishWaitlistChange(tx);
+  });
+  res.sendStatus(204);
+});
+
+router.patch("/users/:id/invites", async (req, res) => {
+  const viewer = await requireAdminWrite(req);
+  const id = z.uuid().safeParse(req.params.id);
+  if (!id.success) throw new AuthError(404, "user_not_found");
+  const input = z.strictObject({ allowance: z.number().int().min(0).max(1000).nullable() }).safeParse(req.body);
+  if (!input.success) throw new AuthError(400, "invalid_invite_allowance");
+  const targetId = id.data.toLowerCase();
+  await db.transaction(async (tx) => {
+    const locked = await tx.select({
+      id: users.id, role: users.role, handle: users.handle, bannedAt: users.bannedAt, allowance: users.inviteAllowance,
+    }).from(users).where(inArray(users.id, [viewer.id, targetId])).orderBy(users.id).for("update");
+    const actor = locked.find((user) => user.id === viewer.id);
+    if (actor?.role !== "admin" || actor.bannedAt) throw new AuthError(403, "admin_required");
+    const target = locked.find((user) => user.id === targetId);
+    if (!target) throw new AuthError(404, "user_not_found");
+    if (target.allowance === input.data.allowance) return;
+    await tx.update(users).set({ inviteAllowance: input.data.allowance }).where(eq(users.id, target.id));
+    await tx.insert(moderationActivity).values({
+      actorId: actor.id, actorHandle: actor.handle, targetId: target.id, targetHandle: target.handle,
+      action: "setInviteAllowance", detail: input.data.allowance === null ? "default" : String(input.data.allowance),
+    });
   });
   res.sendStatus(204);
 });

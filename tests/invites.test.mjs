@@ -152,6 +152,31 @@ test("invites respect the allowance, are redeemed once and approve the new user"
     const { rows: [bogusUser] } = await query("SELECT approved_at FROM users WHERE handle = 'bogus'");
     assert.equal(bogusUser.approved_at, null);
 
+    const staff = await member("staffer", true);
+    await query("UPDATE users SET role = 'admin' WHERE id = $1", [staff.id]);
+    process.env.ADMIN_ORIGIN = "http://localhost:3200";
+    const setAllowance = (allowance, token = staff.token) => fetch(`${base}/api/admin/users/${inviter.id}/invites`, {
+      method: "PATCH",
+      headers: { Cookie: `session=${token}`, Origin: "http://localhost:3200", "Content-Type": "application/json" },
+      body: JSON.stringify({ allowance }),
+    });
+    assert.equal((await setAllowance(-1)).status, 400);
+    assert.equal((await setAllowance(1.5)).status, 400);
+    assert.equal((await setAllowance(7, inviter.token)).status, 403);
+    assert.equal((await setAllowance(7)).status, 204);
+    const detail = await (await fetch(`${base}/api/admin/user/${inviter.id}`, { headers: { Cookie: `session=${staff.token}` } })).json();
+    assert.equal(detail.invites.override, 7);
+    assert.equal(detail.invites.allowance, 7);
+    assert.equal(detail.canEditInvites, true);
+    assert.equal(detail.invites.remaining, 7 - detail.invites.used);
+    assert.equal((await setAllowance(null)).status, 204);
+    const reset = await (await fetch(`${base}/api/admin/user/${inviter.id}`, { headers: { Cookie: `session=${staff.token}` } })).json();
+    assert.equal(reset.invites.allowance, 2);
+    const invitedDetail = await (await fetch(`${base}/api/admin/user/${invitee.id}`, { headers: { Cookie: `session=${staff.token}` } })).json();
+    assert.equal(invitedDetail.invites.invitedBy.handle, "inviter");
+    const { rows: [logged] } = await query("SELECT count(*)::int AS n FROM moderation_activity WHERE action = 'setInviteAllowance'");
+    assert.equal(logged.n, 2);
+
     const selfInvite = await (await call(inviter.token, "/api/invites", "POST")).json();
     await query("UPDATE users SET approved_at = NULL WHERE id = $1", [inviter.id]);
     assert.equal(
