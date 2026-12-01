@@ -1,7 +1,7 @@
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { db } from "./db/index.ts";
 import { posts, users } from "./db/schema.ts";
-import { postSelection, serializePost } from "./post-data.ts";
+import { postSelection, serializePost, voiceChatAllowedSql } from "./post-data.ts";
 
 type Listed = { id: string; parentId: string | null };
 
@@ -26,7 +26,7 @@ export async function attachSelfReplies<T extends Listed>(
         .select(postSelection(viewerId))
         .from(posts)
         .innerJoin(users, eq(users.id, posts.authorId))
-        .where(and(inArray(posts.id, firsts.rows.map((row) => row.id)), isNull(posts.hiddenAt)));
+        .where(and(inArray(posts.id, firsts.rows.map((row) => row.id)), isNull(posts.hiddenAt), voiceChatAllowedSql(viewerId)));
       const replies = new Map(rows.map((row) => [row.id, serializePost(row)]));
       for (const row of firsts.rows) {
         const reply = replies.get(row.id);

@@ -7,7 +7,9 @@ import {
   pollSelection,
   mutualFollowSql,
   repostVisibleSql,
+  restrictedVoiceChatSql,
   visiblePost,
+  voiceChatAllowedSql,
 } from "./post-data.ts";
 import { homeFeed } from "./feed-entries.ts";
 import { notBlockedSql, requireNotBlocked } from "./blocks.ts";
@@ -43,7 +45,10 @@ import {
   postImages,
   mediaDeletions,
   users,
+  voiceChats,
+  voiceChatInvitees,
 } from "./db/schema.ts";
+import { voiceChatsEnabled } from "./voice-chats.ts";
 import { requireUser, requireApprovedUser, readViewerId } from "./auth/request.ts";
 import { AuthError } from "./auth/provider.ts";
 import { userSelection } from "./user-data.ts";
@@ -68,6 +73,11 @@ import { readFeedContext, recordFeedEvent, type FeedContext } from "./ranking/ev
 
 const router = Router();
 
+const voiceChatInputSchema = z.strictObject({
+  audience: z.enum(["people", "friends", "public"]),
+  inviteeIds: z.array(z.uuid().transform((id) => id.toLowerCase())).max(50).default([]),
+}).refine(({ audience, inviteeIds }) => audience !== "people" || inviteeIds.length > 0);
+
 const createSchema = postContentSchema
   .extend({
     content: postContentSchema.shape.content.default(""),
@@ -81,9 +91,14 @@ const createSchema = postContentSchema
     poll: pollDefinitionSchema.optional(),
     // Makes this a quote post: a new top-level post that embeds the quoted one.
     quotedPostId: z.uuid().optional(),
+    // Makes this a live voice chat. The content is its title.
+    voiceChat: voiceChatInputSchema.optional(),
   })
   .refine(({ content, gifToken, poll, voiceToken, attachmentIds }) =>
-    Boolean(content || gifToken || poll || voiceToken || attachmentIds.length));
+    Boolean(content || gifToken || poll || voiceToken || attachmentIds.length))
+  // A voice chat is a titled post on its own: no media, poll or quote.
+  .refine(({ voiceChat, content, gifToken, poll, voiceToken, attachmentIds, quotedPostId }) =>
+    !voiceChat || Boolean(content && !gifToken && !poll && !voiceToken && !attachmentIds.length && !quotedPostId));
 const cursorSchema = z.strictObject({
   createdAt: z.iso.datetime(),
   id: z.uuid(),
@@ -102,9 +117,31 @@ export async function findPost(id: string, viewerId: string | null = null) {
     .select(postSelection(viewerId))
     .from(posts)
     .innerJoin(users, eq(users.id, posts.authorId))
-    .where(and(eq(posts.id, id), isNull(users.bannedAt), isNull(posts.hiddenAt)));
+    .where(and(eq(posts.id, id), isNull(users.bannedAt), isNull(posts.hiddenAt), voiceChatAllowedSql(viewerId)));
   if (!post) throw new AuthError(404, "post_not_found");
   return serializePost(post);
+}
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+async function startVoiceChat(tx: Transaction, postId: string, hostId: string, input: z.infer<typeof voiceChatInputSchema>) {
+  if (!voiceChatsEnabled()) throw new AuthError(503, "voice_chats_unavailable");
+  const [live] = await tx.select({ postId: voiceChats.postId }).from(voiceChats)
+    .where(and(eq(voiceChats.hostId, hostId), isNull(voiceChats.endedAt)))
+    .for("update");
+  if (live) throw new AuthError(409, "voice_chat_already_live");
+  await tx.insert(voiceChats).values({ postId, hostId, audience: input.audience });
+  if (input.audience !== "people") return;
+  // Only approved, unbanned people who have not blocked the host (or been blocked) are invited.
+  const invitees = await tx.select({ id: users.id }).from(users).where(and(
+    inArray(users.id, input.inviteeIds),
+    ne(users.id, hostId),
+    isNull(users.bannedAt),
+    sql`${users.approvedAt} is not null`,
+    notBlockedSql(hostId, users.id),
+  ));
+  if (!invitees.length) throw new AuthError(400, "invalid_voice_chat_invitees");
+  await tx.insert(voiceChatInvitees).values(invitees.map(({ id }) => ({ postId, userId: id })));
+  for (const { id } of invitees)
+    await recordNotification(tx, { recipientId: id, actorId: hostId, kind: "voice_chat_invite", postId, subject: postId });
 }
 async function createPost({
   userId,
@@ -136,7 +173,7 @@ async function createPost({
       const [parent] = await tx
         .select({ id: posts.id, authorId: posts.authorId })
         .from(posts)
-        .where(and(eq(posts.id, parentId), visiblePost))
+        .where(and(eq(posts.id, parentId), visiblePost, sql`not ${restrictedVoiceChatSql()}`))
         .for("key share");
       if (!parent) throw new AuthError(404, "post_not_found");
       await requireNotBlocked(tx, userId, parent.authorId);
@@ -149,7 +186,7 @@ async function createPost({
       const [quoted] = await tx
         .select({ id: posts.id, authorId: posts.authorId })
         .from(posts)
-        .where(and(eq(posts.id, quotedPostId), visiblePost))
+        .where(and(eq(posts.id, quotedPostId), visiblePost, sql`not ${restrictedVoiceChatSql()}`))
         .for("key share");
       if (quoted) await requireNotBlocked(tx, userId, quoted.authorId);
       if (quoted) quotedAuthor = quoted.authorId;
@@ -192,14 +229,20 @@ async function createPost({
           .where(inArray(postImages.id, images.map(({ id }) => id)));
       }
       if (voice) await tx.delete(mediaDeletions).where(eq(mediaDeletions.key, voice.key));
-      await syncMentions(tx, saved.id, userId, input.content);
-      await syncPostTopics(tx, saved.id, input.content);
-      await publishLivePost(tx, {
-        id: saved.id,
-        parentId,
-        authorId: userId,
-        topics: extractTopics(input.content),
-      });
+      const restricted = Boolean(input.voiceChat && input.voiceChat.audience !== "public");
+      if (input.voiceChat) await startVoiceChat(tx, saved.id, userId, input.voiceChat);
+      // Restricted voice chats stay quiet: no mention alerts, topics or live feed inserts
+      // that could reach people outside their audience.
+      await syncMentions(tx, saved.id, restricted ? null : userId, input.content);
+      if (!restricted) {
+        await syncPostTopics(tx, saved.id, input.content);
+        await publishLivePost(tx, {
+          id: saved.id,
+          parentId,
+          authorId: userId,
+          topics: extractTopics(input.content),
+        });
+      }
       await publishLiveChange(tx, await affectedPostIds(tx, saved.id));
       if (parentId && parentAuthor)
         await recordFeedEvent(tx, { userId, type: "reply", postId: parentId, authorId: parentAuthor, context });
@@ -310,7 +353,7 @@ async function loadAncestors(
     .select(postSelection(viewerId))
     .from(posts)
     .innerJoin(users, eq(users.id, posts.authorId))
-    .where(and(isNull(users.bannedAt), isNull(posts.hiddenAt), inArray(posts.id, [...new Set(chains.rows.map((row) => row.id))])));
+    .where(and(isNull(users.bannedAt), isNull(posts.hiddenAt), voiceChatAllowedSql(viewerId), inArray(posts.id, [...new Set(chains.rows.map((row) => row.id))])));
   const byId = new Map(ancestorRows.map((row) => [row.id, serializePost(row)]));
   for (const { origin, id } of chains.rows) {
     const found = byId.get(id);
@@ -358,6 +401,7 @@ const listPosts: import("express").RequestHandler = async (req, res) => {
       and(
         isNull(users.bannedAt),
         isNull(posts.hiddenAt),
+        voiceChatAllowedSql(viewerId),
         notBlockedSql(viewerId, posts.authorId),
         parentId ? eq(posts.parentId, parentId) : undefined,
         textSearch ? postMatchesSql(textSearch) : undefined,
@@ -441,7 +485,7 @@ router.get("/states", async (req, res) => {
     .select({ ...postSelection(viewerId), hidden: sql<boolean>`${users.bannedAt} is not null or ${posts.hiddenAt} is not null` })
     .from(posts)
     .innerJoin(users, eq(users.id, posts.authorId))
-    .where(inArray(posts.id, parsed.data.ids));
+    .where(and(inArray(posts.id, parsed.data.ids), voiceChatAllowedSql(viewerId)));
   res.json({
     viewerId,
     posts: rows.flatMap(({ hidden, ...row }) => hidden ? [] : [serializePost(row)]),
@@ -483,6 +527,7 @@ router.get("/saved", async (req, res) => {
         eq(postSaves.userId, viewerId),
         isNull(users.bannedAt),
         isNull(posts.hiddenAt),
+        voiceChatAllowedSql(viewerId),
         notBlockedSql(viewerId, posts.authorId),
         cursor
           ? or(
@@ -517,11 +562,11 @@ router.get("/:id", async (req, res) => {
     serverNow: new Date().toISOString(),
   });
 });
-async function postContent(id: string) {
+async function postContent(id: string, viewerId: string | null) {
   const [post] = await db
     .select({ content: posts.content })
     .from(posts)
-    .where(and(eq(posts.id, id), visiblePost));
+    .where(and(eq(posts.id, id), visiblePost, voiceChatAllowedSql(viewerId)));
   if (!post) throw new AuthError(404, "post_not_found");
   return post.content;
 }
@@ -530,7 +575,7 @@ router.post("/:id/translate", async (req, res) => {
   const input = translateInput.safeParse(req.body);
   if (!input.success) throw new AuthError(400, "invalid_translation");
   if (!translationEnabled()) throw new AuthError(503, "translate_unavailable");
-  const content = await postContent(req.params.id);
+  const content = await postContent(req.params.id, viewer.id);
   res.set("Cache-Control", "no-store");
   res.json(await translateText(content, input.data.target, viewer.id));
 });
@@ -538,7 +583,7 @@ router.get("/:id/link-previews", async (req, res) => {
   const offset = req.query.offset ?? "0";
   if (typeof offset !== "string" || !/^\d{1,4}$/.test(offset))
     throw new AuthError(400, "invalid_cursor");
-  const content = await postContent(req.params.id);
+  const content = await postContent(req.params.id, await readViewerId(req));
   res.json(await previewsForPost(content, Number(offset)));
 });
 const previewAssetHeaders = {
@@ -551,7 +596,7 @@ router.get("/:id/link-preview-image/:key", async (req, res) => {
     res.sendStatus(404);
     return;
   }
-  const content = await postContent(req.params.id);
+  const content = await postContent(req.params.id, await readViewerId(req));
   const image = await previewImageForPost(content, req.params.key);
   if (!image) {
     res.sendStatus(404);
@@ -564,7 +609,7 @@ router.get("/:id/link-preview-icon/:key", async (req, res) => {
     res.sendStatus(404);
     return;
   }
-  const icon = await previewIconForPost(await postContent(req.params.id), req.params.key);
+  const icon = await previewIconForPost(await postContent(req.params.id, await readViewerId(req)), req.params.key);
   if (!icon) {
     res.sendStatus(404);
     return;
@@ -623,7 +668,7 @@ router.get("/:id/thread", async (req, res) => {
         .select(postSelection(viewerId))
         .from(posts)
         .innerJoin(users, eq(users.id, posts.authorId))
-        .where(and(inArray(posts.id, wanted), isNull(users.bannedAt), isNull(posts.hiddenAt)))
+        .where(and(inArray(posts.id, wanted), isNull(users.bannedAt), isNull(posts.hiddenAt), voiceChatAllowedSql(viewerId)))
     : [];
   const byId = new Map(rows.map((row) => [row.id, serializePost(row)]));
   const pick = (ids: string[]) =>
@@ -740,7 +785,7 @@ router.get("/:id/activity", async (req, res) => {
     })
     .safeParse(req.query);
   if (!query.success) throw new AuthError(400, "invalid_activity_query");
-  await findPost(req.params.id);
+  await findPost(req.params.id, await readViewerId(req));
   const { type, cursor } = query.data;
   const rows =
     type === "quotes"
@@ -786,8 +831,8 @@ router.get("/:id/activity", async (req, res) => {
 router.post("/:id/replies", async (req, res) => {
   const user = await requireUser(req);
   const parsed = createSchema.safeParse(req.body);
-  // Quotes are top-level posts, never replies.
-  if (!parsed.success || parsed.data.quotedPostId)
+  // Quotes and voice chats are top-level posts, never replies.
+  if (!parsed.success || parsed.data.quotedPostId || parsed.data.voiceChat)
     throw new AuthError(400, "invalid_content");
   res.status(201).json({
     post: await createPost({
@@ -809,7 +854,7 @@ async function setLike(req: Request, liked: boolean) {
     const [post] = await tx
       .select({ id: posts.id, authorId: posts.authorId })
       .from(posts)
-      .where(and(eq(posts.id, id), visiblePost))
+      .where(and(eq(posts.id, id), visiblePost, voiceChatAllowedSql(user.id)))
       .for("update");
     if (!post) throw new AuthError(404, "post_not_found");
     if (liked) await requireNotBlocked(tx, user.id, post.authorId);
@@ -866,7 +911,7 @@ async function setRepost(req: Request, reposted: boolean) {
     const [post] = await tx
       .select({ id: posts.id, authorId: posts.authorId, parentId: posts.parentId })
       .from(posts)
-      .where(and(eq(posts.id, id), visiblePost))
+      .where(and(eq(posts.id, id), visiblePost, sql`not ${restrictedVoiceChatSql()}`))
       .for("update");
     if (!post) throw new AuthError(404, "post_not_found");
     if (reposted) await requireNotBlocked(tx, user.id, post.authorId);
@@ -953,7 +998,7 @@ async function setSave(req: Request, saved: boolean) {
     const [post] = await tx
       .select({ id: posts.id, authorId: posts.authorId })
       .from(posts)
-      .where(and(eq(posts.id, id), visiblePost))
+      .where(and(eq(posts.id, id), visiblePost, voiceChatAllowedSql(user.id)))
       .for("key share");
     if (!post) throw new AuthError(404, "post_not_found");
     if (saved) {

@@ -39,6 +39,7 @@ export const notificationKind = pgEnum("notification_kind", [
   "dm_message",
   "friends_repost",
   "friend",
+  "voice_chat_invite",
 ]);
 export const moderationActivity = pgTable("moderation_activity", {
   id: uuid().defaultRandom().primaryKey(),
@@ -459,6 +460,76 @@ export const posts = pgTable(
       "posts_content_check",
       sql`char_length(${table.content}) <= 2000 AND (${table.content} ~ '[^[:space:]]' OR (${table.content} = '' AND (${table.gif} IS NOT NULL OR ${table.poll} IS NOT NULL OR ${table.voice} IS NOT NULL OR cardinality(${table.imageIds}) > 0)))`,
     ),
+  ],
+);
+
+export type VoiceChatAudience = "people" | "friends" | "public";
+
+// A live voice chat is a post. Its LiveKit room is named after the post id.
+export const voiceChats = pgTable(
+  "voice_chats",
+  {
+    postId: uuid("post_id")
+      .primaryKey()
+      .references(() => posts.id, { onDelete: "cascade" }),
+    hostId: uuid("host_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    // people: host + invitees, friends: host + mutual follows, public: everyone signed in.
+    audience: text().$type<VoiceChatAudience>().notNull(),
+    participantCount: integer("participant_count").notNull().default(0),
+    // People the host removed. They cannot get a new token for this chat.
+    removedIds: uuid("removed_ids").array().notNull().default(sql`'{}'::uuid[]`),
+    // People the host muted. They can listen but not speak, even after rejoining.
+    mutedIds: uuid("muted_ids").array().notNull().default(sql`'{}'::uuid[]`),
+    startedAt: timestamp("started_at", { withTimezone: true, precision: 3 }).notNull().defaultNow(),
+    // Set while nobody is in the room, so the sweeper can end abandoned chats.
+    emptySince: timestamp("empty_since", { withTimezone: true, precision: 3 }).defaultNow(),
+    endedAt: timestamp("ended_at", { withTimezone: true, precision: 3 }),
+  },
+  (table) => [
+    uniqueIndex("voice_chats_host_live_idx").on(table.hostId).where(sql`${table.endedAt} is null`),
+    index("voice_chats_empty_idx").on(table.emptySince).where(sql`${table.endedAt} is null`),
+    check("voice_chats_audience_check", sql`${table.audience} in ('people', 'friends', 'public')`),
+    check("voice_chats_count_check", sql`${table.participantCount} >= 0`),
+  ],
+);
+
+export const voiceChatInvitees = pgTable(
+  "voice_chat_invitees",
+  {
+    postId: uuid("post_id")
+      .notNull()
+      .references(() => voiceChats.postId, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+  },
+  (table) => [
+    primaryKey({ columns: [table.postId, table.userId] }),
+    index("voice_chat_invitees_user_idx").on(table.userId),
+  ],
+);
+
+// Participants voting to remove someone from a voice chat. Only votes from people
+// still in the room count, so leaving takes a vote back.
+export const voiceChatKickVotes = pgTable(
+  "voice_chat_kick_votes",
+  {
+    postId: uuid("post_id")
+      .notNull()
+      .references(() => voiceChats.postId, { onDelete: "cascade" }),
+    targetId: uuid("target_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    voterId: uuid("voter_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true, precision: 3 }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.postId, table.targetId, table.voterId] }),
+    check("voice_chat_kick_votes_not_self", sql`${table.targetId} <> ${table.voterId}`),
   ],
 );
 

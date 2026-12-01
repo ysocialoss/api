@@ -1,3 +1,4 @@
+import { voiceChatAllowedSql } from "./post-data.ts";
 import { Router } from "express";
 import { and, count, eq, gte, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -56,7 +57,7 @@ async function postTarget(viewerId: string, id: string): Promise<Target> {
     pollTitle: sql<string | null>`${posts.poll}->>'title'`,
     createdAt: posts.createdAt,
   }).from(posts).innerJoin(users, eq(users.id, posts.authorId))
-    .where(and(eq(posts.id, id), isNull(users.bannedAt), isNull(posts.hiddenAt)));
+    .where(and(eq(posts.id, id), isNull(users.bannedAt), isNull(posts.hiddenAt), voiceChatAllowedSql(viewerId || null)));
   if (!post) throw new AuthError(404, "post_not_found");
   if (post.authorId === viewerId) throw new AuthError(409, "own_content");
   return {
