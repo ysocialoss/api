@@ -41,6 +41,20 @@ export async function collectExport(userId: string) {
       created: await rows(sql`select i.created_at, i.expires_at, i.redeemed_at, u.handle as redeemed_by_handle from invites i left join users u on u.id = i.redeemed_by where i.inviter_id = ${id} order by i.created_at`),
       invitedBy: await rows(sql`select u.handle, i.redeemed_at from invites i join users u on u.id = i.inviter_id where i.redeemed_by = ${id}`),
     },
+    "voice-chats.json": {
+      hosted: await rows(sql`
+        select v.post_id, v.audience, v.started_at, v.ended_at,
+          coalesce((select json_agg(u.handle) from voice_chat_invitees i join users u on u.id = i.user_id where i.post_id = v.post_id), '[]') as invited,
+          coalesce((select json_agg(u.handle) from users u where u.id = any(v.muted_ids)), '[]') as muted,
+          coalesce((select json_agg(u.handle) from users u where u.id = any(v.removed_ids)), '[]') as removed
+        from voice_chats v where v.host_id = ${id} order by v.started_at`),
+      invitedTo: await rows(sql`select post_id from voice_chat_invitees where user_id = ${id}`),
+      mutedIn: await rows(sql`select post_id from voice_chats where ${id}::uuid = any(muted_ids)`),
+      removedFrom: await rows(sql`select post_id from voice_chats where ${id}::uuid = any(removed_ids)`),
+      removalVotes: await rows(sql`
+        select k.post_id, u.handle as target_handle, k.created_at
+        from voice_chat_kick_votes k join users u on u.id = k.target_id where k.voter_id = ${id}`),
+    },
     "connections.json": await rows(sql`select provider, external_id, username, display_name, profile_url, display_on_profile, created_at from connections where user_id = ${id}`),
     "github.json": await rows(sql`select github_id, login, contribution_count, display_on_profile, checked_at from github_connections where user_id = ${id}`),
     "domains.json": await rows(sql`select domain, verified_at, display_on_profile, created_at from user_domains where user_id = ${id}`),
@@ -109,7 +123,7 @@ export async function collectExport(userId: string) {
     "ysocial data export (GDPR Art. 15 and 20)",
     `Created: ${new Date().toISOString()}`,
     "All JSON files are UTF-8. Timestamps are ISO 8601 in UTC.",
-    "media/ holds your post images, avatars, banner and voice notes.",
+    "media/ holds your post images, avatars, banner, voice notes and audio files.",
     missing.length ? `These media files could not be read right now: ${missing.join(", ")}` : "",
   ].filter(Boolean).join("\n");
   return { files, media };
