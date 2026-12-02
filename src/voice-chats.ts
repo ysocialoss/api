@@ -19,8 +19,8 @@ import { userSelection } from "./user-data.ts";
 
 const TOKEN_TTL_SECONDS = 10 * 60;
 // A chat nobody has been in for this long is over.
-const EMPTY_GRACE_MS = 2 * 60_000;
-const SWEEP_INTERVAL_MS = 30_000;
+const EMPTY_GRACE_MS = 30_000;
+const SWEEP_INTERVAL_MS = 10_000;
 
 export const voiceChatsEnabled = () => Boolean(env.LIVEKIT_URL && env.LIVEKIT_API_KEY && env.LIVEKIT_API_SECRET);
 
@@ -100,18 +100,24 @@ async function endChat(postId: string) {
   return ended;
 }
 
-async function syncCount(postId: string, leavingIdentity?: string) {
-  const participants = await liveParticipants(postId);
-  const count = participants.filter((participant) => participant.identity !== leavingIdentity).length;
+async function syncCount(postId: string, leaving?: { sid: string }) {
   await db.transaction(async (tx) => {
-    const rows = await tx.update(voiceChats)
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${postId}, 0))`);
+    const participants = await liveParticipants(postId);
+    const count = participants.filter((participant) => participant.sid !== leaving?.sid).length;
+    const [current] = await tx.select({ count: voiceChats.participantCount, emptySince: voiceChats.emptySince })
+      .from(voiceChats)
+      .where(and(eq(voiceChats.postId, postId), isNull(voiceChats.endedAt)));
+    if (!current) return;
+    const unchanged = current.count === count && (count > 0 ? current.emptySince === null : current.emptySince !== null);
+    if (unchanged) return;
+    await tx.update(voiceChats)
       .set({
         participantCount: count,
         emptySince: count ? null : sql`coalesce(${voiceChats.emptySince}, now())`,
       })
-      .where(and(eq(voiceChats.postId, postId), isNull(voiceChats.endedAt)))
-      .returning({ postId: voiceChats.postId });
-    if (rows.length) await publishLiveChange(tx, [postId]);
+      .where(eq(voiceChats.postId, postId));
+    if (current.count !== count) await publishLiveChange(tx, [postId]);
   });
 }
 
@@ -325,7 +331,7 @@ voiceChatWebhooks.post("/livekit", express.raw({ type: () => true, limit: "64kb"
   const postId = event.room?.name;
   if (postId && z.uuid().safeParse(postId).success) {
     if (event.event === "participant_joined" || event.event === "participant_left")
-      await syncCount(postId, event.event === "participant_left" ? event.participant?.identity : undefined);
+      await syncCount(postId, event.event === "participant_left" && event.participant?.sid ? { sid: event.participant.sid } : undefined);
     else if (event.event === "room_finished")
       await syncCount(postId).catch(() => undefined);
   }
@@ -340,14 +346,24 @@ export function startVoiceChatSweeper() {
     if (running) return;
     running = true;
     try {
-      const stale = await db.select({ postId: voiceChats.postId }).from(voiceChats)
-        .where(and(isNull(voiceChats.endedAt), lt(voiceChats.emptySince, new Date(Date.now() - EMPTY_GRACE_MS))))
-        .limit(100);
-      for (const { postId } of stale) {
-        // Webhooks can be missed; trust the SFU before ending a chat.
-        const participants = await liveParticipants(postId).catch(() => null);
-        if (participants?.length) await syncCount(postId);
-        else await endChat(postId);
+      const open = await db.select({ postId: voiceChats.postId }).from(voiceChats)
+        .where(isNull(voiceChats.endedAt))
+        .limit(200);
+      for (const { postId } of open) {
+        try {
+          await syncCount(postId);
+        } catch (error) {
+          console.error("voice chat count sync failed", error);
+          continue;
+        }
+        const [expired] = await db.select({ postId: voiceChats.postId }).from(voiceChats)
+          .where(and(
+            eq(voiceChats.postId, postId),
+            isNull(voiceChats.endedAt),
+            eq(voiceChats.participantCount, 0),
+            lt(voiceChats.emptySince, new Date(Date.now() - EMPTY_GRACE_MS)),
+          ));
+        if (expired) await endChat(postId);
       }
     } catch (error) {
       console.error("voice chat sweep failed", error);
