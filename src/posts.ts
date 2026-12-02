@@ -49,7 +49,7 @@ import {
   voiceChats,
   voiceChatInvitees,
 } from "./db/schema.ts";
-import { voiceChatsEnabled } from "./voice-chats.ts";
+import { closeVoiceChatRoom, voiceChatsEnabled } from "./voice-chats.ts";
 import { requireUser, requireApprovedUser, readViewerId } from "./auth/request.ts";
 import { AuthError } from "./auth/provider.ts";
 import { userSelection } from "./user-data.ts";
@@ -125,10 +125,15 @@ export async function findPost(id: string, viewerId: string | null = null) {
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 async function startVoiceChat(tx: Transaction, postId: string, hostId: string, input: z.infer<typeof voiceChatInputSchema>) {
   if (!voiceChatsEnabled()) throw new AuthError(503, "voice_chats_unavailable");
-  const [live] = await tx.select({ postId: voiceChats.postId }).from(voiceChats)
+  const [live] = await tx.select({ postId: voiceChats.postId, participantCount: voiceChats.participantCount }).from(voiceChats)
     .where(and(eq(voiceChats.hostId, hostId), isNull(voiceChats.endedAt)))
     .for("update");
-  if (live) throw new AuthError(409, "voice_chat_already_live");
+  if (live) {
+    if (live.participantCount > 0) throw new AuthError(409, "voice_chat_already_live");
+    await tx.update(voiceChats).set({ endedAt: new Date(), participantCount: 0 }).where(eq(voiceChats.postId, live.postId));
+    await publishLiveChange(tx, [live.postId]);
+    void closeVoiceChatRoom(live.postId);
+  }
   await tx.insert(voiceChats).values({ postId, hostId, audience: input.audience });
   if (input.audience !== "people") return;
   // Only approved, unbanned people who have not blocked the host (or been blocked) are invited.

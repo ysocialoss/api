@@ -131,8 +131,14 @@ test("voice chat posts: audiences, tokens, host controls and webhooks", async ()
     const friendsChat = await startChat(host, "friends hangout", { audience: "friends" });
     assert.equal(friendsChat.voiceChat.audience, "friends");
     assert.equal(friendsChat.voiceChat.endedAt, null);
-    // One live chat per host.
+    await pool.query("UPDATE voice_chats SET participant_count = 1 WHERE post_id = $1", [friendsChat.id]);
     await startChat(host, "second", { audience: "public" }, 409);
+    await pool.query("UPDATE voice_chats SET participant_count = 0 WHERE post_id = $1", [friendsChat.id]);
+    const emptyFirst = await startChat(friend, "empty first", { audience: "public" });
+    const replacement = await startChat(friend, "replaces the empty one", { audience: "public" });
+    const { rows: [replaced] } = await pool.query("SELECT ended_at FROM voice_chats WHERE post_id = $1", [emptyFirst.id]);
+    assert.ok(replaced.ended_at);
+    await expect(`/api/voice-chats/${replacement.id}/end`, { user: friend, method: "POST" }, 204);
 
     await expect(`/api/posts/${friendsChat.id}`, { user: friend });
     await expect(`/api/posts/${friendsChat.id}`, { user: stranger }, 404);
