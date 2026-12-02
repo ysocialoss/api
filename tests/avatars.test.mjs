@@ -249,7 +249,7 @@ await test("avatar upload, persistence, access, and failures", async (t) => {
       assert.equal((await voiceUpload(wav, { Cookie: "" })).status, 401);
       assert.equal((await voiceUpload(wav, { Origin: "https://other.invalid" })).status, 403);
       assert.equal((await voiceUpload(wav, { "Content-Type": "text/plain" })).status, 415);
-      assert.equal((await voiceUpload(Buffer.alloc(8 * 1024 * 1024 + 1))).status, 413);
+      assert.equal((await voiceUpload(Buffer.alloc(20 * 1024 * 1024 + 1))).status, 413);
       const short = await finishVoiceUpload(await voiceUpload(makeVoiceWav(1)));
       assert.equal(short.status, 400);
       assert.equal((await short.json()).error, "voice_too_short");
