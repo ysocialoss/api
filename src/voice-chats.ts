@@ -21,6 +21,9 @@ const TOKEN_TTL_SECONDS = 10 * 60;
 // A chat nobody has been in for this long is over.
 const EMPTY_GRACE_MS = 30_000;
 const SWEEP_INTERVAL_MS = 10_000;
+const SYNC_DELAY_MS = 500;
+const PARTICIPANTS_CACHE_MS = 2000;
+const LIVEKIT_TIMEOUT_SECONDS = 5;
 
 export const voiceChatsEnabled = () => Boolean(env.LIVEKIT_URL && env.LIVEKIT_API_KEY && env.LIVEKIT_API_SECRET);
 
@@ -35,7 +38,9 @@ function apiUrl() {
 let roomService: RoomServiceClient | undefined;
 function rooms() {
   if (!voiceChatsEnabled()) throw new AuthError(503, "voice_chats_unavailable");
-  roomService ??= new RoomServiceClient(apiUrl(), env.LIVEKIT_API_KEY, env.LIVEKIT_API_SECRET);
+  roomService ??= new RoomServiceClient(apiUrl(), env.LIVEKIT_API_KEY, env.LIVEKIT_API_SECRET, {
+    requestTimeout: LIVEKIT_TIMEOUT_SECONDS,
+  });
   return roomService;
 }
 
@@ -87,6 +92,8 @@ async function readChat(postId: string, viewerId: string | null): Promise<Chat> 
   return chat.chat;
 }
 
+const participantReads = new Map<string, { at: number; identities: Promise<string[]> }>();
+
 async function endChat(postId: string) {
   const ended = await db.transaction(async (tx) => {
     const rows = await tx.update(voiceChats)
@@ -96,29 +103,64 @@ async function endChat(postId: string) {
     if (rows.length) await publishLiveChange(tx, [postId]);
     return rows.length > 0;
   });
+  participantReads.delete(postId);
   await closeVoiceChatRoom(postId);
   return ended;
 }
 
-async function syncCount(postId: string, leaving?: { sid: string }) {
-  await db.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${postId}, 0))`);
-    const participants = await liveParticipants(postId);
-    const count = participants.filter((participant) => participant.sid !== leaving?.sid).length;
-    const [current] = await tx.select({ count: voiceChats.participantCount, emptySince: voiceChats.emptySince })
-      .from(voiceChats)
-      .where(and(eq(voiceChats.postId, postId), isNull(voiceChats.endedAt)));
-    if (!current) return;
-    const unchanged = current.count === count && (count > 0 ? current.emptySince === null : current.emptySince !== null);
-    if (unchanged) return;
-    await tx.update(voiceChats)
-      .set({
-        participantCount: count,
-        emptySince: count ? null : sql`coalesce(${voiceChats.emptySince}, now())`,
-      })
-      .where(eq(voiceChats.postId, postId));
-    if (current.count !== count) await publishLiveChange(tx, [postId]);
+function cachedIdentities(postId: string) {
+  const now = Date.now();
+  const hit = participantReads.get(postId);
+  if (hit && now - hit.at < PARTICIPANTS_CACHE_MS) return hit.identities;
+  if (participantReads.size > 500)
+    for (const [id, entry] of participantReads) if (now - entry.at >= PARTICIPANTS_CACHE_MS) participantReads.delete(id);
+  const identities = liveParticipants(postId).then((participants) => participants.map((participant) => participant.identity));
+  const entry = { at: now, identities };
+  participantReads.set(postId, entry);
+  identities.catch(() => {
+    if (participantReads.get(postId) === entry) participantReads.delete(postId);
   });
+  return identities;
+}
+
+async function writeCounts(counts: Map<string, number>) {
+  if (!counts.size) return;
+  const rows = JSON.stringify([...counts].map(([postId, count]) => ({ post_id: postId, count })));
+  await db.transaction(async (tx) => {
+    const changed = await tx.execute<{ post_id: string }>(sql`
+      update voice_chats v
+      set participant_count = c.count,
+          empty_since = case when c.count > 0 then null else coalesce(v.empty_since, now()) end
+      from jsonb_to_recordset(${rows}::jsonb) as c(post_id uuid, count int)
+      where v.post_id = c.post_id
+        and v.ended_at is null
+        and (v.participant_count <> c.count or (c.count = 0) = (v.empty_since is null))
+      returning v.post_id
+    `);
+    await publishLiveChange(tx, changed.rows.map((row) => row.post_id));
+  });
+}
+
+async function syncCount(postId: string, left: ReadonlySet<string> = new Set()) {
+  const participants = await liveParticipants(postId);
+  participantReads.delete(postId);
+  await writeCounts(new Map([[postId, participants.filter((participant) => !left.has(participant.sid)).length]]));
+}
+
+const pendingSyncs = new Map<string, Set<string>>();
+
+function scheduleSync(postId: string, leftSid?: string) {
+  const pending = pendingSyncs.get(postId);
+  if (pending) {
+    if (leftSid) pending.add(leftSid);
+    return;
+  }
+  pendingSyncs.set(postId, new Set(leftSid ? [leftSid] : []));
+  setTimeout(() => {
+    const left = pendingSyncs.get(postId) ?? new Set<string>();
+    pendingSyncs.delete(postId);
+    syncCount(postId, left).catch((error) => console.error("voice chat count sync failed", error));
+  }, SYNC_DELAY_MS).unref();
 }
 
 const router = Router();
@@ -134,9 +176,7 @@ router.use("/:postId", (req, _res, next) => {
 router.get("/:postId", async (req, res) => {
   const viewerId = await readViewerId(req);
   const chat = await readChat(req.params.postId, viewerId);
-  const identities = chat.endedAt || !voiceChatsEnabled()
-    ? []
-    : (await liveParticipants(chat.postId)).map((participant) => participant.identity);
+  const identities = chat.endedAt || !voiceChatsEnabled() ? [] : await cachedIdentities(chat.postId);
   const ids = identities.filter((id) => z.uuid().safeParse(id).success);
   const people = ids.length
     ? await db.select(userSelection).from(users).where(and(inArray(users.id, ids), isNull(users.bannedAt)))
@@ -330,10 +370,8 @@ voiceChatWebhooks.post("/livekit", express.raw({ type: () => true, limit: "64kb"
   }
   const postId = event.room?.name;
   if (postId && z.uuid().safeParse(postId).success) {
-    if (event.event === "participant_joined" || event.event === "participant_left")
-      await syncCount(postId, event.event === "participant_left" && event.participant?.sid ? { sid: event.participant.sid } : undefined);
-    else if (event.event === "room_finished")
-      await syncCount(postId).catch(() => undefined);
+    if (event.event === "participant_joined" || event.event === "room_finished") scheduleSync(postId);
+    else if (event.event === "participant_left") scheduleSync(postId, event.participant?.sid || undefined);
   }
   res.sendStatus(200);
 });
@@ -348,22 +386,23 @@ export function startVoiceChatSweeper() {
     try {
       const open = await db.select({ postId: voiceChats.postId }).from(voiceChats)
         .where(isNull(voiceChats.endedAt))
-        .limit(200);
-      for (const { postId } of open) {
-        try {
-          await syncCount(postId);
-        } catch (error) {
-          console.error("voice chat count sync failed", error);
-          continue;
-        }
-        const [expired] = await db.select({ postId: voiceChats.postId }).from(voiceChats)
-          .where(and(
-            eq(voiceChats.postId, postId),
-            isNull(voiceChats.endedAt),
-            eq(voiceChats.participantCount, 0),
-            lt(voiceChats.emptySince, new Date(Date.now() - EMPTY_GRACE_MS)),
-          ));
-        if (expired) await endChat(postId);
+        .limit(500);
+      if (!open.length) return;
+      const live = new Map((await rooms().listRooms(open.map(({ postId }) => postId)))
+        .map((room) => [room.name, room.numParticipants]));
+      await writeCounts(new Map(open.map(({ postId }) => [postId, live.get(postId) ?? 0])));
+      const expired = await db.select({ postId: voiceChats.postId }).from(voiceChats)
+        .where(and(
+          isNull(voiceChats.endedAt),
+          eq(voiceChats.participantCount, 0),
+          lt(voiceChats.emptySince, new Date(Date.now() - EMPTY_GRACE_MS)),
+        ))
+        .limit(100);
+      for (const { postId } of expired) {
+        const participants = await liveParticipants(postId).catch(() => null);
+        if (participants === null) continue;
+        if (participants.length) await writeCounts(new Map([[postId, participants.length]]));
+        else await endChat(postId);
       }
     } catch (error) {
       console.error("voice chat sweep failed", error);

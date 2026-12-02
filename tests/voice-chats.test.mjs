@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
@@ -245,6 +245,38 @@ test("voice chat posts: audiences, tokens, host controls and webhooks", async ()
     // With only one other person left, a vote kick is not possible.
     livekit.rooms.set(publicChat.id, new Set([friend.id, invitee.id]));
     await expect(`/api/voice-chats/${publicChat.id}/kick-vote/${invitee.id}`, { user: friend, method: "POST", body: { vote: true } }, 409);
+
+    const { AccessToken } = await import("livekit-server-sdk");
+    async function webhook(event) {
+      const body = JSON.stringify(event);
+      const token = new AccessToken(env.LIVEKIT_API_KEY, env.LIVEKIT_API_SECRET);
+      token.sha256 = createHash("sha256").update(body).digest("base64");
+      const response = await request("/webhooks/livekit", {
+        method: "POST",
+        body,
+        headers: { Authorization: await token.toJwt(), "Content-Type": "application/webhook+json" },
+      });
+      assert.equal(response.status, 200);
+    }
+    const settled = () => new Promise((resolve) => setTimeout(resolve, 800));
+    const countOf = async (postId) =>
+      (await pool.query("SELECT participant_count, empty_since FROM voice_chats WHERE post_id = $1", [postId])).rows[0];
+    const syncs = () => livekit.calls.filter((call) => call.method === "ListParticipants" && call.input.room === publicChat.id).length;
+    const before = syncs();
+    await webhook({ event: "participant_joined", room: { name: publicChat.id }, participant: { sid: "PA_a" } });
+    await webhook({ event: "participant_joined", room: { name: publicChat.id }, participant: { sid: "PA_b" } });
+    await webhook({ event: "participant_left", room: { name: publicChat.id }, participant: { sid: "PA_c" } });
+    await settled();
+    assert.equal(syncs() - before, 1);
+    let counted = await countOf(publicChat.id);
+    assert.equal(counted.participant_count, 2);
+    assert.equal(counted.empty_since, null);
+    livekit.rooms.set(publicChat.id, new Set());
+    await webhook({ event: "participant_left", room: { name: publicChat.id }, participant: { sid: "PA_a" } });
+    await settled();
+    counted = await countOf(publicChat.id);
+    assert.equal(counted.participant_count, 0);
+    assert.notEqual(counted.empty_since, null);
 
     // Webhooks must be signed by our LiveKit key.
     await expect("/webhooks/livekit", {
