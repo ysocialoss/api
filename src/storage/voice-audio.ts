@@ -7,8 +7,8 @@ import { join } from "node:path";
 import { AuthError } from "../auth/provider.ts";
 
 export const voiceMinSeconds = 2;
-export const voiceMaxSeconds = 120;
-export const voiceUploadLimit = 8 * 1024 * 1024;
+export const voiceMaxSeconds = 10 * 60;
+export const voiceUploadLimit = 20 * 1024 * 1024;
 const run = promisify(execFile);
 
 export function waveformPeaks(pcm: Buffer) {
@@ -59,7 +59,7 @@ export async function normalizeVoice(input: Buffer) {
         "0:a:0",
         "-vn",
         "-t",
-        "121",
+        String(voiceMaxSeconds + 1),
         "-ac",
         "1",
         "-ar",
@@ -68,7 +68,7 @@ export async function normalizeVoice(input: Buffer) {
         "s16le",
         pcm,
       ],
-      { timeout: 30000, maxBuffer: 65536 },
+      { timeout: 180000, maxBuffer: 65536 },
     );
     const samples = await readFile(pcm);
     const duration = samples.length / (48000 * 2);
@@ -106,7 +106,7 @@ export async function normalizeVoice(input: Buffer) {
         "+faststart",
         output,
       ],
-      { timeout: 30000, maxBuffer: 65536 },
+      { timeout: 180000, maxBuffer: 65536 },
     );
     return {
       body: await readFile(output),

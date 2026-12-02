@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { AuthError } from "../auth/provider.ts";
 import { waveformPeaks } from "./voice-audio.ts";
 
-export const audioMinSeconds = 1;
+export const audioMinSeconds = 2;
 export const audioMaxSeconds = 10 * 60;
 export const audioUploadLimit = 50 * 1024 * 1024;
 // Uploads are re-encoded to Opus in Ogg. Anything above this is compressed down to it;

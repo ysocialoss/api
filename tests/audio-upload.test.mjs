@@ -70,7 +70,7 @@ test("other containers, garbage and out-of-range lengths are rejected", async ()
     await assert.rejects(transcodeAudio(Buffer.from("not audio")), (error) => error.code === "invalid_audio");
     await assert.rejects(transcodeAudio(Buffer.alloc(0)), (error) => error.code === "invalid_audio");
     const short = join(directory, "short.wav");
-    await run(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "sine=duration=0.5", short]);
+    await run(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "sine=duration=1.9", short]);
     await assert.rejects(
       transcodeAudio(await readFile(short)),
       (error) => error.code === "audio_too_short",

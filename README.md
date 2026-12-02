@@ -133,7 +133,7 @@ When you add an API error string, add it there too, in the matching range.
 | YS-5009 | `avatar_in_use` | The avatar is still referenced and cannot be removed. |
 | YS-5010 | `invalid_voice` | The voice recording could not be read. |
 | YS-5011 | `voice_too_short` | The voice recording is shorter than 2 seconds. |
-| YS-5012 | `voice_too_long` | The voice recording is longer than 2 minutes. |
+| YS-5012 | `voice_too_long` | The voice recording is longer than 10 minutes. |
 | YS-5013 | `invalid_voice_selection` | The voice recording expired or was already used. |
 | YS-5014 | `voice_audio_required` | The request did not include audio. |
 | YS-5015 | `voice_not_found` | The voice message does not exist. |

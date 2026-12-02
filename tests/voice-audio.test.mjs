@@ -10,7 +10,7 @@ import { normalizeVoice } from "../src/storage/voice-audio.ts";
 import { makeVoiceWav } from "./fixtures/voice.mjs";
 
 test("voice duration is measured from decoded audio, with inclusive limits", async () => {
-  for (const duration of [2, 120]) {
+  for (const duration of [2, 600]) {
     const result = await normalizeVoice(makeVoiceWav(duration));
     assert.equal(result.durationMs, duration * 1000);
     assert.ok(
@@ -21,8 +21,8 @@ test("voice duration is measured from decoded audio, with inclusive limits", asy
   }
   for (const [duration, code] of [
     [1.99, "voice_too_short"],
-    [120.01, "voice_too_long"],
-    [125, "voice_too_long"],
+    [600.01, "voice_too_long"],
+    [605, "voice_too_long"],
   ])
     await assert.rejects(
       normalizeVoice(makeVoiceWav(duration)),
@@ -33,7 +33,7 @@ test("voice duration is measured from decoded audio, with inclusive limits", asy
     (error) => error.code === "invalid_voice",
   );
   await assert.rejects(
-    normalizeVoice(Buffer.alloc(8 * 1024 * 1024 + 1)),
+    normalizeVoice(Buffer.alloc(20 * 1024 * 1024 + 1)),
     (error) => error.code === "invalid_voice",
   );
 });
