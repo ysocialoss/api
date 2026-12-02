@@ -160,11 +160,12 @@ test("staff sessions can read admin data and role changes take effect on the nex
     const blocked = await like();
     assert.equal(blocked.status, 403);
     assert.deepEqual(await blocked.json(), { error: "approval_required" });
-    const blockedProfile = await fetch(base + "/api/profiles/me", {
+    // Waiting for approval must not stop people correcting their own data.
+    const ownProfile = await fetch(base + "/api/profiles/me", {
       method: "PATCH", headers: { ...applicantHeaders, Origin: env.APP_ORIGIN, "Content-Type": "application/json" },
-      body: JSON.stringify({ displayName: "Not approved" }),
+      body: JSON.stringify({ displayName: "Waiting member" }),
     });
-    assert.equal(blockedProfile.status, 403);
+    assert.equal(ownProfile.status, 200);
     const waitlist = () => fetch(base + "/api/admin/waitlist?q=waitlist_test", { headers: staffHeaders }).then(response => response.json());
     assert.deepEqual((await waitlist()).users.map(item => item.id), [applicant.id]);
     const approve = (cookie = staffHeaders, origin = env.ADMIN_ORIGIN) =>

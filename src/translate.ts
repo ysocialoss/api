@@ -2,12 +2,11 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { AuthError } from "./auth/provider.ts";
 import { env } from "./config.ts";
+import { limitUser } from "./rate-limits.ts";
 
 const maxLength = 5000;
 const cacheLimit = 500;
 const cacheLifetime = 60 * 60_000;
-const rateWindow = 10 * 60_000;
-const rateLimit = 40;
 const concurrency = 6;
 
 const target = z.string().trim().toLowerCase().regex(/^[a-z]{2,3}(?:-[a-z0-9]{2,8})?$/).transform((value) => value.split("-")[0]);
@@ -21,22 +20,9 @@ const answer = z.object({
 export type Translation = { text: string; source: string | null; target: string; translated: boolean };
 
 const cache = new Map<string, { value: Translation; at: number }>();
-const recent = new Map<string, number[]>();
 let running = 0;
 
 export const translationEnabled = () => Boolean(env.TRANSLATE_URL);
-
-function limited(userId: string, now: number) {
-  const hits = (recent.get(userId) ?? []).filter((time) => now - time < rateWindow);
-  if (hits.length >= rateLimit) {
-    recent.set(userId, hits);
-    return true;
-  }
-  hits.push(now);
-  recent.set(userId, hits);
-  if (recent.size > 5000) for (const [key, times] of recent) if (!times.some((time) => now - time < rateWindow)) recent.delete(key);
-  return false;
-}
 
 export async function translateText(text: string, language: string, userId: string): Promise<Translation> {
   if (!env.TRANSLATE_URL) throw new AuthError(503, "translate_unavailable");
@@ -49,7 +35,8 @@ export async function translateText(text: string, language: string, userId: stri
     cache.set(key, cached);
     return cached.value;
   }
-  if (limited(userId, now)) throw new AuthError(429, "translate_limit");
+  // Cached translations stay free; only calls to the translation service count.
+  await limitUser("translate", userId);
   if (running >= concurrency) throw new AuthError(503, "translate_busy");
   running += 1;
   try {

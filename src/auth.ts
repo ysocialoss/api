@@ -1,4 +1,4 @@
-import { cookie, requireOrigin, requireSessionUser, requireUser } from "./auth/request.ts";
+import { cookie, requireOrigin, requireProfileOwner, requireSessionUser } from "./auth/request.ts";
 import { publishAccountChange, publishWaitlistChange } from "./live-events.ts";
 import { serveLiveStream } from "./live.ts";
 import { createHash } from "node:crypto";
@@ -196,7 +196,7 @@ const navigationInput = z.strictObject({
 });
 
 router.put("/navigation", async (req, res) => {
-  const user = await requireUser(req);
+  const user = await requireProfileOwner(req);
   const input = navigationInput.safeParse(req.body);
   if (!input.success) throw new AuthError(400, "invalid_navigation");
   if (input.data.userId !== user.id)

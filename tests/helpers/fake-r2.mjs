@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
 
-const types = { avif: "image/avif", png: "image/png", gif: "image/gif", webp: "image/webp", m4a: "audio/mp4" };
+const types = { avif: "image/avif", png: "image/png", gif: "image/gif", webp: "image/webp", m4a: "audio/mp4", ogg: "audio/ogg" };
 const listing = (keys) => `<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><IsTruncated>false</IsTruncated>${keys
   .map((key) => `<Contents><Key>${key}</Key><LastModified>2020-01-01T00:00:00.000Z</LastModified></Contents>`)
   .join("")}</ListBucketResult>`;

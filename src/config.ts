@@ -77,6 +77,9 @@ export const env = z
     VOICE_CHAT_MAX_PARTICIPANTS: z.coerce.number().int().min(2).max(500).default(50),
     TRUST_PROXY: blank(z.string()),
     CLIENT_IP_HEADER: blank(z.string().regex(/^[A-Za-z0-9-]+$/)),
+    // shared across replicas through the rate_limits table. false turns every limit off.
+    RATE_LIMITS_ENABLED: z.stringbool().default(true),
+    RATE_LIMIT_IP_PER_MINUTE: z.coerce.number().int().min(1).default(600),
     // set on staging so unreleased changelog entries show as "coming soon".
     CHANGELOG_SHOW_UNRELEASED: z.stringbool().default(false),
     NODE_ENV: z

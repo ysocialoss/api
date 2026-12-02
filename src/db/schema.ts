@@ -753,6 +753,9 @@ export const voiceJobs = pgTable(
     id: uuid().notNull(),
     userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
     input: bytea(),
+    // "voice" is a recorded voice message; "audio" is an uploaded MP3, WAV or FLAC file.
+    kind: text().$type<"voice" | "audio">().notNull().default("voice"),
+    name: text(),
     voice: jsonb().$type<Voice>(),
     error: text(),
     lease: uuid(),
@@ -766,6 +769,7 @@ export const voiceJobs = pgTable(
     index("voice_jobs_due_idx").on(table.nextAttemptAt).where(sql`${table.input} IS NOT NULL`),
     index("voice_jobs_expiry_idx").on(table.expiresAt),
     check("voice_jobs_one_state", sql`num_nonnulls(${table.input}, ${table.voice}, ${table.error}) = 1`),
+    check("voice_jobs_kind_check", sql`${table.kind} in ('voice', 'audio')`),
   ],
 );
 
@@ -1176,3 +1180,10 @@ export const contactMessages = pgTable("contact_messages", {
   index("contact_messages_queue_idx").on(table.handledAt, table.createdAt),
   check("contact_messages_text_check", sql`char_length(${table.message}) between 10 and 2000 and char_length(${table.name}) <= 100 and char_length(${table.email}) <= 254`),
 ]);
+
+// Created UNLOGGED in drizzle/0093_rate_limits.sql. See src/rate-limits.ts.
+export const rateLimits = pgTable("rate_limits", {
+  key: text().primaryKey(),
+  windowStart: timestamp("window_start", { withTimezone: true, precision: 3 }).notNull(),
+  hits: integer().notNull(),
+});

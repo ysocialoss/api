@@ -1,3 +1,4 @@
+import { limitIp } from "./rate-limits.ts";
 import { Router, type Request } from "express";
 import { and, desc, eq, gte, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -132,6 +133,7 @@ router.use((_req, res, next) => {
   next();
 });
 router.get("/", async (req, res) => {
+  await limitIp("search", req);
   const query = readSearchQuery(req.query.q ?? "");
   const type = req.query.type;
   if (type === undefined) {

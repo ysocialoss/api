@@ -11,7 +11,7 @@ export const voiceMaxSeconds = 120;
 export const voiceUploadLimit = 8 * 1024 * 1024;
 const run = promisify(execFile);
 
-function waveformPeaks(pcm: Buffer) {
+export function waveformPeaks(pcm: Buffer) {
   const count = 48;
   const sampleCount = pcm.length / 2;
   const levels = Array.from({ length: count }, (_, index) => {

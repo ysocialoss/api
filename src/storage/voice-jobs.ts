@@ -6,9 +6,11 @@ import { mediaDeletions, voiceJobs } from "../db/schema.ts";
 import { stageMediaUpload } from "./media-lifecycle.ts";
 import { avatarStorage } from "./r2.ts";
 import { normalizeVoice } from "./voice-audio.ts";
-import { voiceDraftLifetimeMs } from "./voice-selection.ts";
+import { transcodeAudio } from "./audio-upload.ts";
+import { voiceDraftLifetimeMs, type Voice } from "./voice-selection.ts";
 
 type JobKey = { userId: string; id: string };
+export type VoiceJobSource = { kind: "voice" } | { kind: "audio"; name: string | null };
 const intervalMs = 3000;
 const leaseDeadline = sql`now() + interval '15 seconds'`;
 const expiresAt = sql`now() + ${voiceDraftLifetimeMs} * interval '1 millisecond'`;
@@ -27,8 +29,10 @@ export async function readVoiceJob(key: JobKey) {
   return job;
 }
 
-export async function enqueueVoiceJob(key: JobKey, input: Buffer) {
-  await db.insert(voiceJobs).values({ ...key, input, expiresAt }).onConflictDoNothing();
+export async function enqueueVoiceJob(key: JobKey, input: Buffer, source: VoiceJobSource = { kind: "voice" }) {
+  await db.insert(voiceJobs).values({
+    ...key, input, expiresAt, kind: source.kind, name: source.kind === "audio" ? source.name : null,
+  }).onConflictDoNothing();
   if (!(await readVoiceJob(key))) throw new AuthError(429, "voice_processing_busy");
 }
 
@@ -61,6 +65,8 @@ export async function processVoiceJob(key?: JobKey) {
         id: voiceJobs.id,
         userId: voiceJobs.userId,
         input: voiceJobs.input,
+        kind: voiceJobs.kind,
+        name: voiceJobs.name,
         attempts: voiceJobs.attempts,
       }).from(voiceJobs).where(and(
         key ? matches(key) : undefined,
@@ -87,13 +93,24 @@ export async function processVoiceJob(key?: JobKey) {
     }, intervalMs);
     timer.unref();
     try {
-      const audio = await normalizeVoice(job.input);
-      const objectKey = `voices/${randomUUID()}.m4a`;
+      const uploaded = job.kind === "audio";
+      const audio: { body: Buffer; durationMs: number; waveform: number[]; bitrate?: number } =
+        uploaded ? await transcodeAudio(job.input) : await normalizeVoice(job.input);
+      const objectKey = `voices/${randomUUID()}.${uploaded ? "ogg" : "m4a"}`;
       // Each attempt writes to its own staged object. An object abandoned before
       // commit remains in the media deletion outbox and expires there.
-      const draftExpiresAt = await stageMediaUpload(objectKey, audio.body, "audio/mp4", voiceDraftLifetimeMs);
+      const draftExpiresAt = await stageMediaUpload(
+        objectKey, audio.body, uploaded ? "audio/ogg" : "audio/mp4", voiceDraftLifetimeMs);
+      const voice: Voice = {
+        key: objectKey, url: `/api/${objectKey}`, durationMs: audio.durationMs, bytes: audio.body.length, waveform: audio.waveform,
+        ...(uploaded && {
+          kind: "audio" as const,
+          ...(job.name && { name: job.name }),
+          ...(audio.bitrate && { bitrate: audio.bitrate }),
+        }),
+      };
       const saved = await db.update(voiceJobs).set({
-        voice: { key: objectKey, url: `/api/${objectKey}`, durationMs: audio.durationMs, bytes: audio.body.length, waveform: audio.waveform },
+        voice,
         input: null,
         lease: null,
         expiresAt: draftExpiresAt,

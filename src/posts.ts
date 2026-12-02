@@ -1,3 +1,4 @@
+import { limitUser } from "./rate-limits.ts";
 import {
   postSelection,
   serializePost,
@@ -494,6 +495,7 @@ router.get("/states", async (req, res) => {
 });
 router.post("/", async (req, res) => {
   const user = await requireUser(req);
+  await limitUser("post_create", user.id);
   const parsed = createSchema.safeParse(req.body);
   if (!parsed.success) throw new AuthError(400, "invalid_content");
   res.status(201).json({
@@ -703,6 +705,7 @@ router.get("/:id/replies", listPosts);
 const pollOptionSchema = z.number().int().min(0).max(5);
 router.put("/:id/poll/vote", async (req, res) => {
   const user = await requireUser(req);
+  await limitUser("reaction", user.id);
   const parsed = z.strictObject({ optionIndex: pollOptionSchema }).safeParse(req.body);
   if (!parsed.success) throw new AuthError(400, "invalid_poll_option");
   const postId = req.params.id;
@@ -830,6 +833,7 @@ router.get("/:id/activity", async (req, res) => {
 });
 router.post("/:id/replies", async (req, res) => {
   const user = await requireUser(req);
+  await limitUser("post_create", user.id);
   const parsed = createSchema.safeParse(req.body);
   // Quotes and voice chats are top-level posts, never replies.
   if (!parsed.success || parsed.data.quotedPostId || parsed.data.voiceChat)
@@ -846,6 +850,7 @@ router.post("/:id/replies", async (req, res) => {
 });
 async function setLike(req: Request, liked: boolean) {
   const user = await requireUser(req);
+  await limitUser("reaction", user.id);
   const parsedId = z.uuid().safeParse(req.params.id);
   if (!parsedId.success) throw new AuthError(400, "invalid_post_id");
   const id = parsedId.data;
@@ -901,6 +906,7 @@ const repostBodySchema = z.strictObject({
 });
 async function setRepost(req: Request, reposted: boolean) {
   const user = await requireUser(req);
+  await limitUser("reaction", user.id);
   const parsedId = z.uuid().safeParse(req.params.id);
   if (!parsedId.success) throw new AuthError(400, "invalid_post_id");
   const id = parsedId.data;
@@ -991,6 +997,7 @@ router.delete("/:id/repost", async (req, res) => {
 });
 async function setSave(req: Request, saved: boolean) {
   const user = await requireUser(req);
+  await limitUser("reaction", user.id);
   const parsedId = z.uuid().safeParse(req.params.id);
   if (!parsedId.success) throw new AuthError(400, "invalid_post_id");
   const id = parsedId.data;
@@ -1025,6 +1032,7 @@ router.delete("/:id/save", async (req, res) => {
 });
 async function setPin(req: Request, pinned: boolean) {
   const user = await requireUser(req);
+  await limitUser("reaction", user.id);
   const parsedId = z.uuid().safeParse(req.params.id);
   if (!parsedId.success) throw new AuthError(400, "invalid_post_id");
   const id = parsedId.data;
@@ -1063,6 +1071,7 @@ router.delete("/:id/pin", async (req, res) => {
 });
 router.patch("/:id", async (req, res) => {
   const user = await requireUser(req);
+  await limitUser("post_edit", user.id);
   const parsed = postContentSchema.safeParse(req.body);
   if (!parsed.success) throw new AuthError(400, "invalid_content");
   const id = req.params.id;
@@ -1074,6 +1083,7 @@ router.patch("/:id", async (req, res) => {
 });
 router.delete("/:id", async (req, res) => {
   const user = await requireUser(req);
+  await limitUser("post_edit", user.id);
   const deleted = await db.transaction((tx) => removePost(tx, req.params.id, { condition: eq(posts.authorId, user.id) }));
   if (!deleted) {
     await findPost(req.params.id);

@@ -1,3 +1,4 @@
+import { limitUser } from "./rate-limits.ts";
 import express, { Router, type Response } from "express";
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
@@ -10,9 +11,10 @@ import { AuthError } from "./auth/provider.ts";
 import { getAvatar, requireAvatarStorage } from "./storage/r2.ts";
 import { flushMediaDeletions } from "./storage/media-lifecycle.ts";
 import { voiceUploadLimit } from "./storage/voice-audio.ts";
+import { audioUploadLimit } from "./storage/audio-upload.ts";
 import { readVoiceSelection, signVoice } from "./storage/voice-selection.ts";
 
-import { cancelVoiceJob, enqueueVoiceJob, processVoiceJob, readVoiceJob } from "./storage/voice-jobs.ts";
+import { cancelVoiceJob, enqueueVoiceJob, processVoiceJob, readVoiceJob, type VoiceJobSource } from "./storage/voice-jobs.ts";
 
 const router = Router();
 const receiving = new Set<string>();
@@ -33,19 +35,37 @@ router.use((_req, res, next) => {
   res.set({ "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
   next();
 });
-router.post("/", async (req, res) => {
+const recordingTypes = ["audio/webm", "audio/ogg", "audio/mp4", "audio/wav", "audio/x-m4a"];
+// FFmpeg only accepts MP3, WAV and FLAC for uploads, so a missing or generic
+// browser label is allowed: the decoder checks the actual format.
+const uploadTypes = [
+  "audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave",
+  "audio/flac", "audio/x-flac", "application/octet-stream",
+];
+
+/** The uploaded file's name without its extension, for display. Sent URL-encoded. */
+function audioName(header: string | undefined) {
+  if (!header) return null;
+  let name: string;
+  try {
+    name = decodeURIComponent(header);
+  } catch {
+    return null;
+  }
+  name = name.replace(/\.(mp3|wav|wave|flac)$/i, "").replace(/[\p{Cc}\p{Cf}]/gu, "").replace(/\s+/g, " ").trim();
+  return name ? [...name].slice(0, 120).join("") : null;
+}
+
+router.post("/", (req, res) => receive(req, res, { kind: "voice" }));
+router.post("/audio", (req, res) => receive(req, res, { kind: "audio", name: audioName(req.get("X-Audio-Name")) }));
+
+async function receive(req: express.Request, res: Response, source: VoiceJobSource) {
   const user = await requireUser(req);
+  await limitUser("upload", user.id);
   requireAvatarStorage();
-  if (
-    !req.is([
-      "audio/webm",
-      "audio/ogg",
-      "audio/mp4",
-      "audio/wav",
-      "audio/x-m4a",
-    ])
-  )
-    throw new AuthError(415, "voice_audio_required");
+  const uploaded = source.kind === "audio";
+  if (!req.is(uploaded ? uploadTypes : recordingTypes))
+    throw new AuthError(415, uploaded ? "audio_format_required" : "voice_audio_required");
   const id = z.uuid().safeParse(req.get("Idempotency-Key") ?? randomUUID());
   if (!id.success) throw new AuthError(400, "invalid_voice_job");
   const key = { userId: user.id, id: id.data };
@@ -55,14 +75,14 @@ router.post("/", async (req, res) => {
     receiving.add(user.id);
     try {
       await new Promise<void>((resolve, reject) => {
-        express.raw({ type: () => true, limit: voiceUploadLimit })(
+        express.raw({ type: () => true, limit: uploaded ? audioUploadLimit : voiceUploadLimit })(
           req,
           res,
           (error) => (error ? reject(error) : resolve()),
         );
       });
-      if (!Buffer.isBuffer(req.body)) throw new AuthError(400, "invalid_voice");
-      await enqueueVoiceJob(key, req.body);
+      if (!Buffer.isBuffer(req.body)) throw new AuthError(400, uploaded ? "invalid_audio" : "invalid_voice");
+      await enqueueVoiceJob(key, req.body, source);
     } finally {
       receiving.delete(user.id);
     }
@@ -79,7 +99,7 @@ router.post("/", async (req, res) => {
       });
   });
   await respondWithJob(res, user.id, key.id, 201);
-});
+}
 
 router.get("/jobs/:id", async (req, res) => {
   const user = await requireSessionUser(req);
@@ -122,7 +142,7 @@ router.delete("/", async (req, res) => {
 router.get("/:file", async (req, res) => {
   const file = z
     .string()
-    .regex(/^[a-f0-9-]{36}\.m4a$/)
+    .regex(/^[a-f0-9-]{36}\.(m4a|ogg)$/)
     .safeParse(req.params.file);
   if (!file.success || !z.uuid().safeParse(file.data.split(".")[0]).success)
     throw new AuthError(404, "voice_not_found");
@@ -141,6 +161,7 @@ router.get("/:file", async (req, res) => {
     if (!viewer?.approvedAt || viewer.bannedAt || (viewer.role !== "admin" && viewer.role !== "moderator"))
       throw new AuthError(404, "voice_not_found");
   }
+  const type = file.data.endsWith(".ogg") ? "audio/ogg" : "audio/mp4";
   const body = Buffer.from(await getAvatar(key));
   // Parse byte ranges to support seeking without streaming the entire recording.
   res.set("Accept-Ranges", "bytes");
@@ -154,10 +175,10 @@ router.get("/:file", async (req, res) => {
     res
       .status(206)
       .set("Content-Range", `bytes ${part.start}-${part.end}/${body.length}`)
-      .type("audio/mp4")
+      .type(type)
       .send(body.subarray(part.start, part.end + 1));
     return;
   }
-  res.type("audio/mp4").send(body);
+  res.type(type).send(body);
 });
 export default router;

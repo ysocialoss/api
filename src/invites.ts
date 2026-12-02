@@ -1,3 +1,4 @@
+import { limitIp, limitUser } from "./rate-limits.ts";
 import { Router } from "express";
 import { randomBytes } from "node:crypto";
 import { and, count, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
@@ -75,6 +76,7 @@ router.get("/", async (req, res) => {
 
 router.post("/", async (req, res) => {
   const viewer = await requireUser(req);
+  await limitUser("invite", viewer.id);
   const created = await db.transaction(async (tx) => {
     const [locked] = await tx.select({ allowance: users.inviteAllowance, bannedAt: users.bannedAt, approvedAt: users.approvedAt })
       .from(users).where(eq(users.id, viewer.id)).for("update");
@@ -111,6 +113,7 @@ router.delete("/:id", async (req, res) => {
 
 router.post("/redeem", async (req, res) => {
   requireOrigin(req);
+  await limitIp("invite_redeem_ip", req);
   const viewer = await requireSessionUser(req);
   if (viewer.bannedAt) throw new AuthError(403, "account_banned");
   const input = z.strictObject({ code: z.string().regex(inviteCodePattern) }).safeParse(req.body);

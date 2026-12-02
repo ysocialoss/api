@@ -30,6 +30,15 @@ export async function readViewerId(req: Request): Promise<string | null> {
   }
 }
 
+// For managing your own profile: also open to accounts awaiting approval, so
+// they can correct their personal data.
+export async function requireProfileOwner(req: Request) {
+  requireOrigin(req);
+  const user = await requireSessionUser(req);
+  if (user.bannedAt) throw new AuthError(403, "account_banned");
+  return user;
+}
+
 export async function requireUser(req: Request) {
   requireOrigin(req);
   return requireApprovedUser(req);

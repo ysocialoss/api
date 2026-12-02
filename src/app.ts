@@ -29,6 +29,7 @@ import voiceChats, { startVoiceChatSweeper, voiceChatWebhooks } from "./voice-ch
 import { attachDmSocket } from "./dm-socket.ts";
 import { startPushDelivery } from "./push-delivery.ts";
 import { AuthError } from "./auth/provider.ts";
+import { ipBaseline, RateLimitError } from "./rate-limits.ts";
 import express, { type ErrorRequestHandler } from "express";
 import pg from "pg";
 import admin from "./admin.ts";
@@ -87,6 +88,9 @@ app.use((req, res, next) => {
   next();
 });
 
+// Per-IP cap on everything under /api and /auth. Health checks and webhooks are not counted.
+app.use(["/api", "/auth"], ipBaseline);
+
 app.use("/webhooks", voiceChatWebhooks);
 app.use("/webhooks", cnsWebhooks);
 app.use("/api/reports", express.json({ limit: "64kb" }), reports);
@@ -135,6 +139,10 @@ app.get("/", (_req, res) => {
 });
 
 const handleError: ErrorRequestHandler = (error: unknown, _req, res, _next) => {
+  if (error instanceof RateLimitError) {
+    res.set("Retry-After", String(error.retryAfterSeconds));
+    res.set("RateLimit-Policy", `${error.limit};w=${error.windowSeconds}`);
+  }
   if (error instanceof AuthError) {
     res.status(error.status).json({ error: error.code });
     return;
@@ -213,10 +221,12 @@ if (import.meta.main) {
     shutdown.signal.throwIfAborted();
     const schema = await pool.query<{ ready: boolean }>(`SELECT
       to_regclass('public.post_likes') IS NOT NULL AND
+      to_regclass('public.rate_limits') IS NOT NULL AND
       to_regclass('public.post_topics') IS NOT NULL AND
       to_regclass('public.posts_content_search_idx') IS NOT NULL AND
       to_regclass('public.media_deletions') IS NOT NULL AND
       to_regclass('public.voice_jobs') IS NOT NULL AND
+      EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'voice_jobs' AND column_name = 'kind') AND
       to_regclass('public.voice_chats') IS NOT NULL AND
       to_regclass('public.voice_chat_invitees') IS NOT NULL AND
       to_regclass('public.voice_chat_kick_votes') IS NOT NULL AND

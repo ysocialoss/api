@@ -645,6 +645,20 @@
       "when": 1795801000000,
       "tag": "0091_voice_chat_moderation",
       "breakpoints": true
+    },
+    {
+      "idx": 92,
+      "version": "7",
+      "when": 1795801100000,
+      "tag": "0092_audio_uploads",
+      "breakpoints": true
+    },
+    {
+      "idx": 93,
+      "version": "7",
+      "when": 1795801200000,
+      "tag": "0093_rate_limits",
+      "breakpoints": true
     }
   ]
 }

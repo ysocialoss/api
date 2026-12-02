@@ -1,4 +1,5 @@
-import { readViewerId, requireOrigin, requireSessionUser, requireUser } from "./auth/request.ts";
+import { limitUser } from "./rate-limits.ts";
+import { readViewerId, requireOrigin, requireProfileOwner, requireSessionUser, requireUser } from "./auth/request.ts";
 import { Router, type Request } from "express";
 import {
   and,
@@ -14,7 +15,7 @@ import {
 import { z } from "zod";
 import { db } from "./db/index.ts";
 import { authIdentities, connections, githubConnections, posts, profilePins, userDomains, users, userFollows, userHandles } from "./db/schema.ts";
-import { publishAccountChange } from "./live-events.ts";
+import { publishAccountChange, publishWaitlistChange } from "./live-events.ts";
 import { removeUser, revokeProviderSessions } from "./user-removal.ts";
 import { profileReposts } from "./feed-entries.ts";
 import { AuthError } from "./auth/provider.ts";
@@ -69,7 +70,8 @@ router.get("/suggestions", async (req, res) => {
   res.json({ users: matches });
 });
 router.patch("/me", async (req, res) => {
-  const viewer = await requireUser(req);
+  const viewer = await requireProfileOwner(req);
+  await limitUser("profile_update", viewer.id);
   const input = z
     .strictObject({
       handle: handleSchema,
@@ -107,6 +109,7 @@ router.delete("/me", async (req, res) => {
         id: users.id,
         handle: users.handle,
         role: users.role,
+        approvedAt: users.approvedAt,
         avatarKey: users.avatarKey,
         bannerKey: users.bannerKey,
       })
@@ -117,6 +120,7 @@ router.delete("/me", async (req, res) => {
     if (target.handle !== input.data.handle) throw new AuthError(400, "invalid_confirmation");
     if (target.role === "admin") throw new AuthError(409, "protected_account");
     const result = await removeUser(tx, target);
+    if (!target.approvedAt) await publishWaitlistChange(tx);
     await publishAccountChange(tx, target.id);
     return result;
   });
@@ -447,6 +451,7 @@ router.get("/:handle", async (req, res) => {
 });
 async function setFollow(req: Request, follow: boolean) {
   const viewer = await requireUser(req);
+  await limitUser("follow", viewer.id);
   const handle = handleSchema.safeParse(req.params.handle);
   if (!handle.success) throw new AuthError(404, "profile_not_found");
   return db.transaction(async (tx) => {

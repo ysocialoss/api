@@ -12,6 +12,9 @@ import { config } from "dotenv";
 import pg from "pg";
 import sharp from "sharp";
 import { makeVoiceWav } from "./fixtures/voice.mjs";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import ffmpeg from "ffmpeg-static";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import {
   DeleteObjectCommand,
@@ -88,7 +91,7 @@ await test("avatar upload, persistence, access, and failures", async (t) => {
       if (key.startsWith("voices/")) await holdVoiceWrite;
       const extension = key.split(".").pop();
       assert.equal(request.headers["content-type"],
-        { m4a: "audio/mp4", gif: "image/gif", png: "image/png", webp: "image/webp" }[extension] ?? "image/avif");
+        { m4a: "audio/mp4", ogg: "audio/ogg", gif: "image/gif", png: "image/png", webp: "image/webp" }[extension] ?? "image/avif");
       assert.equal(request.headers["cache-control"], "no-store");
     },
     onDelete: () => { if (failDeletes) throw new Error("Simulated deletion outage"); },
@@ -178,6 +181,49 @@ await test("avatar upload, persistence, access, and failures", async (t) => {
       assert.match(pending.jobId, /^[0-9a-f-]{36}$/i);
       return waitForVoiceJob(pending.jobId);
     }
+
+    await t.test("audio file uploads become Ogg/Opus posts with their name and bitrate", async () => {
+      const run = promisify(execFile);
+      const flac = (await run(ffmpeg, [
+        "-nostdin", "-v", "error", "-f", "lavfi", "-i", "anoisesrc=d=3:c=pink:r=44100:a=0.3",
+        "-ac", "2", "-c:a", "flac", "-f", "flac", "-",
+      ], { encoding: "buffer", maxBuffer: 4 * 1024 * 1024 })).stdout;
+      const audioUpload = (body, overrides = {}) => fetch(`${origin}/api/voices/audio`, {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "audio/flac", "X-Audio-Name": encodeURIComponent("Café demo.flac"), ...overrides },
+        body,
+      });
+      assert.equal((await audioUpload(flac, { "Content-Type": "text/plain" })).status, 415);
+      const rejected = await finishVoiceUpload(await audioUpload(Buffer.from("not audio")));
+      assert.equal(rejected.status, 400);
+      assert.equal((await rejected.json()).error, "invalid_audio");
+      const initial = await audioUpload(flac, { "Content-Type": "application/octet-stream" });
+      const response = await finishVoiceUpload(initial);
+      assert.equal(response.status, initial.status === 202 ? 200 : 201);
+      const draft = await response.json();
+      uploaded.push(draft.key);
+      assert.match(draft.key, /^voices\/[0-9a-f-]{36}\.ogg$/);
+      assert.equal(draft.kind, "audio");
+      assert.equal(draft.name, "Café demo");
+      assert.equal(draft.bitrate, 320);
+      assert.ok(Math.abs(draft.durationMs - 3000) < 100);
+      const created = await fetch(`${origin}/api/posts`, {
+        method: "POST", headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ voiceToken: draft.token }),
+      });
+      assert.equal(created.status, 201);
+      const post = (await created.json()).post;
+      assert.equal(post.voice.kind, "audio");
+      assert.equal(post.voice.name, "Café demo");
+      const served = await fetch(origin + draft.url);
+      assert.equal(served.status, 200);
+      assert.match(served.headers.get("content-type"), /audio\/ogg/);
+      const body = Buffer.from(await served.arrayBuffer());
+      assert.equal(body.toString("ascii", 0, 4), "OggS");
+      assert.equal(body.length, draft.bytes);
+      assert.equal((await fetch(`${origin}/api/posts/${post.id}`, { method: "DELETE", headers })).status, 204);
+      assert.equal((await fetch(origin + draft.url)).status, 404);
+    });
 
     await t.test("voice uploads, posts, replies, retries, range playback and deletion", async () => {
       async function voiceUpload(body, overrides = {}) {
