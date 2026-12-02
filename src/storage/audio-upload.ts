@@ -51,7 +51,7 @@ export async function transcodeAudio(input: Buffer) {
     const pcm = join(directory, "audio.pcm");
     const output = join(directory, "audio.ogg");
     await writeFile(source, input);
-    // Only MP3, WAV and FLAC are accepted, whatever the client labelled the upload.
+    // Only MP3, WAV, FLAC and M4A (the MP4 family) are accepted, whatever the client labelled the upload.
     // Decoding measures the real duration; the extra second detects overlong files.
     const probe = await run(
       ffmpeg,
@@ -64,7 +64,7 @@ export async function transcodeAudio(input: Buffer) {
         "-protocol_whitelist",
         "file,pipe",
         "-format_whitelist",
-        "mp3,wav,flac",
+        "mp3,wav,flac,mov,mp4,m4a,3gp,3g2,mj2",
         "-threads",
         "1",
         "-i",
@@ -100,7 +100,7 @@ export async function transcodeAudio(input: Buffer) {
         "-protocol_whitelist",
         "file,pipe",
         "-format_whitelist",
-        "mp3,wav,flac",
+        "mp3,wav,flac,mov,mp4,m4a,3gp,3g2,mj2",
         "-threads",
         "1",
         "-i",

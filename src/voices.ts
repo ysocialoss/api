@@ -36,11 +36,11 @@ router.use((_req, res, next) => {
   next();
 });
 const recordingTypes = ["audio/webm", "audio/ogg", "audio/mp4", "audio/wav", "audio/x-m4a"];
-// FFmpeg only accepts MP3, WAV and FLAC for uploads, so a missing or generic
+// FFmpeg only accepts MP3, WAV, FLAC and M4A for uploads, so a missing or generic
 // browser label is allowed: the decoder checks the actual format.
 const uploadTypes = [
   "audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave",
-  "audio/flac", "audio/x-flac", "application/octet-stream",
+  "audio/flac", "audio/x-flac", "audio/mp4", "audio/m4a", "audio/x-m4a", "application/octet-stream",
 ];
 
 /** The uploaded file's name without its extension, for display. Sent URL-encoded. */
@@ -52,7 +52,7 @@ function audioName(header: string | undefined) {
   } catch {
     return null;
   }
-  name = name.replace(/\.(mp3|wav|wave|flac)$/i, "").replace(/[\p{Cc}\p{Cf}]/gu, "").replace(/\s+/g, " ").trim();
+  name = name.replace(/\.(mp3|wav|wave|flac|m4a)$/i, "").replace(/[\p{Cc}\p{Cf}]/gu, "").replace(/\s+/g, " ").trim();
   return name ? [...name].slice(0, 120).join("") : null;
 }
 

@@ -33,7 +33,7 @@ async function inspect(directory, body) {
   return stderr;
 }
 
-test("MP3, WAV and FLAC uploads become Ogg/Opus, capped at 320 kb/s or kept below it", async () => {
+test("MP3, WAV, FLAC and M4A uploads become Ogg/Opus, capped at 320 kb/s or kept below it", async () => {
   const directory = await mkdtemp(join(tmpdir(), "audio-upload-"));
   try {
     for (const [extension, args, expected] of [
@@ -42,9 +42,12 @@ test("MP3, WAV and FLAC uploads become Ogg/Opus, capped at 320 kb/s or kept belo
       ["mp3", ["-c:a", "libmp3lame", "-b:a", "320k"], 320],
       ["mp3", ["-c:a", "libmp3lame", "-b:a", "128k"], 128],
       ["mp3", ["-c:a", "libmp3lame", "-b:a", "64k"], 64],
+      ["m4a", ["-c:a", "aac", "-b:a", "320k"], null],
     ]) {
       const result = await transcodeAudio(await encode(directory, args, extension));
-      assert.equal(result.bitrate, expected, `${extension} ${args.join(" ")}`);
+      // AAC's measured bitrate varies slightly around the requested one.
+      if (expected !== null) assert.equal(result.bitrate, expected, `${extension} ${args.join(" ")}`);
+      else assert.ok(result.bitrate > 64 && result.bitrate <= 320, `${extension} at ${result.bitrate} kb/s`);
       assert.ok(Math.abs(result.durationMs - 4000) < 100, `duration ${result.durationMs}`);
       assert.equal(result.body.toString("ascii", 0, 4), "OggS");
       assert.equal(result.waveform.length, 48);
@@ -52,7 +55,7 @@ test("MP3, WAV and FLAC uploads become Ogg/Opus, capped at 320 kb/s or kept belo
       assert.match(report, /Audio: opus, 48000 Hz, stereo/);
       // Constrained VBR stays close to the requested rate.
       const actualKbps = (result.body.length * 8) / 4 / 1000;
-      assert.ok(actualKbps < expected * 1.25, `${extension} at ${actualKbps} kb/s, wanted ≤ ${expected}`);
+      assert.ok(actualKbps < result.bitrate * 1.25, `${extension} at ${actualKbps} kb/s, wanted ≤ ${result.bitrate}`);
     }
   } finally {
     await rm(directory, { recursive: true, force: true });
