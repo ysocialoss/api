@@ -100,6 +100,7 @@ router.get("/", async (req, res) => {
       chatPreview: sql<boolean>`not ${hideContent}::boolean and ${notifications.kind} = 'dm_message'`,
       hasGif: sql<boolean>`${posts.gif} IS NOT NULL`,
       hasVoice: sql<boolean>`${posts.voice} IS NOT NULL`,
+      hasSong: sql<boolean>`${posts.songId} IS NOT NULL`,
       onReply: sql<boolean>`${posts.parentId} IS NOT NULL`,
       imageIds: sql<string[]>`case when ${hideContent}::boolean or ${posts.imageIds} is null then '{}'::uuid[] else ${posts.imageIds} end`,
       readAt: notifications.readAt,
@@ -137,10 +138,10 @@ router.get("/", async (req, res) => {
   const page = rows.slice(0, 20),
     last = page.at(-1);
   res.json({
-    notifications: page.map(({ hasGif, hasVoice, ...row }) => ({
+    notifications: page.map(({ hasGif, hasVoice, hasSong, ...row }) => ({
       ...row,
       kind: extendedKinds ? row.kind : legacyKind(row.kind),
-      preview: row.preview === null ? null : notificationPreview(row.preview, hasGif, hasVoice),
+      preview: row.preview === null ? null : notificationPreview(row.preview, hasGif, hasVoice, hasSong),
     })),
     unreadCount: count.value,
     hideContent,

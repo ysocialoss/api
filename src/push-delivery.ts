@@ -50,6 +50,7 @@ export async function flushPushDeliveries(send = webpush.sendNotification) {
           content: posts.content,
           hasGif: sql<boolean>`${posts.gif} IS NOT NULL`,
           hasVoice: sql<boolean>`${posts.voice} IS NOT NULL`,
+          hasSong: sql<boolean>`${posts.songId} IS NOT NULL`,
           onReply: sql<boolean>`${posts.parentId} IS NOT NULL`,
           expiresAt: authSessions.expiresAt,
           group: sql<string | null>`(select case when c.kind = 'group' then coalesce(c.name, '') end
