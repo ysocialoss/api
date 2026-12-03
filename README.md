@@ -70,8 +70,10 @@ docker run -d --name ysocial-livekit --network host \
 ```
 
 The voice chat values in `env.sample` match this file. In production, `LIVEKIT_URL` is the
-public `wss://` address browsers connect to, `LIVEKIT_API_URL` the in-cluster HTTP address,
-and the SFU's webhook points at `/webhooks/livekit` on the API. Every 10 seconds the API
+public `wss://` address browsers connect to. The API reaches LiveKit's HTTP API on the same
+host over `https://` unless `LIVEKIT_API_URL` says otherwise, and the SFU's webhook points
+at `/webhooks/livekit` on the API. LiveKit needs public UDP and TCP ports for media, so it
+runs on its own server rather than behind Cloudflare Tunnel. Every 10 seconds the API
 syncs participant counts, ends chats that have been empty for 30 seconds, ends chats whose
 post was hidden or whose host was banned, and removes banned accounts from rooms.
 
