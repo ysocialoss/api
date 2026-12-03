@@ -30,13 +30,13 @@ export async function collectExport(userId: string) {
     "identity.json": await rows(sql`select issuer, subject, username, display_name, picture, profile_synced_at from auth_identities where user_id = ${id}`),
     "sessions.json": await rows(sql`select s.expires_at from auth_sessions s join auth_identities i on i.id = s.identity_id where i.user_id = ${id}`),
     "posts.json": await rows(sql`
-      select p.id, p.parent_id, p.quoted_post_id, p.is_quote, p.content, p.gif, p.voice, p.image_ids, p.poll,
+      select p.id, p.parent_id, p.quoted_post_id, p.is_quote, p.content, p.gif, p.voice, p.song_id, p.image_ids, p.poll,
         p.created_at, p.edited_at, p.hidden_at,
         coalesce((select json_agg(json_build_object('content', e.content, 'version_at', e.version_at) order by e.version_at)
           from post_edits e where e.post_id = p.id), '[]') as edits,
         coalesce((select json_agg(t.topic) from post_topics t where t.post_id = p.id), '[]') as topics
       from posts p where p.author_id = ${id} order by p.created_at`),
-    "drafts.json": await rows(sql`select id, content, gif, poll, image_ids, created_at, updated_at from post_drafts where user_id = ${id} order by created_at`),
+    "drafts.json": await rows(sql`select id, content, gif, poll, song_id, image_ids, created_at, updated_at from post_drafts where user_id = ${id} order by created_at`),
     "invites.json": {
       created: await rows(sql`select i.created_at, i.expires_at, i.redeemed_at, u.handle as redeemed_by_handle from invites i left join users u on u.id = i.redeemed_by where i.inviter_id = ${id} order by i.created_at`),
       invitedBy: await rows(sql`select u.handle, i.redeemed_at from invites i join users u on u.id = i.inviter_id where i.redeemed_by = ${id}`),
