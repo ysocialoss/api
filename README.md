@@ -45,6 +45,23 @@ of public posts is sent, without user identifiers. Results are cached in memory,
 account is limited to 40 translations per 10 minutes, and at most 6 run at once. Direct
 messages are never translated, because the server cannot read them.
 
+# Songs
+
+Posts can carry a song. Search, metadata, cover art and previews come from the public Deezer
+API, which needs no key. Browsers never contact Deezer: the API proxies covers
+(`/api/songs/covers/:hash`) and previews (`/api/songs/:id/preview`), so the CSP stays at
+`media-src 'self'`. A song is stored in Postgres when it is picked, so every pod and every later
+viewer reads the same row instead of calling Deezer again. Preview URLs expire after about 15
+minutes and are refreshed on demand.
+
+Outbound HTTPS must be allowed to `api.deezer.com`, `cdn-images.dzcdn.net`,
+`cdnt-preview.dzcdn.net` and, with a key, `api.song.link`. Deezer allows 50 requests per 5
+seconds per IP, so each pod spends at most `DEEZER_REQUESTS_PER_WINDOW` (default 15) of them.
+
+Links to Spotify, Apple Music, SoundCloud and Qobuz come from the Songlink API and need
+`SONGLINK_API_KEY`. Without it the web client shows those services greyed out with a "Soon"
+tooltip and links only Deezer.
+
 # Error codes
 
 The API responds with a machine-readable error string, such as `invalid_content`

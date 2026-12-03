@@ -13,6 +13,8 @@ export const env = z
     KLIPY_API_KEY: z.string().optional(),
     TRANSLATE_URL: blank(z.url({ protocol: /^https?$/ })),
     TRANSLATE_API_KEY: blank(z.string()),
+    SONGLINK_API_KEY: blank(z.string()),
+    DEEZER_REQUESTS_PER_WINDOW: z.coerce.number().int().min(2).max(1000).default(15),
     NSFW_CHECK_URL: z.url({ protocol: /^https?$/ }).optional(),
     R2: z.preprocess(() => process.env, r2ConfigSchema),
     PUSH: z.preprocess(() => process.env, pushConfigSchema),

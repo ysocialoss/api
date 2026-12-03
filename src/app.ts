@@ -39,6 +39,7 @@ import ipaddr from "ipaddr.js";
 import { isIP } from "node:net";
 import dataExport from "./data-export.ts";
 import gifMedia from "./gif-media.ts";
+import songs from "./songs.ts";
 import { userModeration } from "./moderation.ts";
 import { startRetention } from "./retention.ts";
 import blocks from "./blocks.ts";
@@ -102,6 +103,7 @@ app.use("/api/legal", legal);
 app.use("/api/contact", contact);
 app.use("/api/me", dataExport);
 app.use("/api/gifs", gifMedia);
+app.use("/api/songs", songs);
 app.use("/api/moderation", userModeration);
 app.use("/api/post-images", postImages);
 app.use("/api/drafts", postDrafts);
@@ -212,6 +214,9 @@ if (import.meta.main) {
       to_regclass('public.posts_content_search_idx') IS NOT NULL AND
       to_regclass('public.media_deletions') IS NOT NULL AND
       to_regclass('public.voice_jobs') IS NOT NULL AND
+      to_regclass('public.songs') IS NOT NULL AND
+      EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'posts' AND column_name = 'song_id') AND
+      EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'post_drafts' AND column_name = 'song_id') AND
       EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('public.posts') AND tgname = 'posts_voice_cleanup' AND tgenabled IN ('O', 'A')) AND
       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'dm_attachments' AND column_name = 'object_key' AND is_nullable = 'NO') AND
       EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('public.dm_attachments') AND tgname = 'dm_attachments_object_cleanup' AND tgenabled IN ('O', 'A')) AND
