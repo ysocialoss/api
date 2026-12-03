@@ -53,6 +53,7 @@ async function postTarget(viewerId: string, id: string): Promise<Target> {
     gifUrl: sql<string | null>`${posts.gif}->>'url'`,
     imageIds: posts.imageIds,
     hasVoice: sql<boolean>`${posts.voice} is not null`,
+    songTitle: sql<string | null>`(select sg.title || ' - ' || sg.artist from songs sg where sg.id = ${posts.songId})`,
     pollTitle: sql<string | null>`${posts.poll}->>'title'`,
     createdAt: posts.createdAt,
   }).from(posts).innerJoin(users, eq(users.id, posts.authorId))
@@ -72,6 +73,7 @@ async function postTarget(viewerId: string, id: string): Promise<Target> {
       gifUrl: post.gifUrl,
       imageIds: post.imageIds,
       hasVoice: post.hasVoice,
+      songTitle: post.songTitle,
       pollTitle: post.pollTitle,
       createdAt: post.createdAt.toISOString(),
     },

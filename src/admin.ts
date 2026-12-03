@@ -94,6 +94,7 @@ const postFields = {
   author: users.handle,
   content: posts.content,
   gif: posts.gif,
+  song: sql<{ id: number; title: string; artist: string; coverMd5: string | null } | null>`(select jsonb_build_object('id', sg.id, 'title', sg.title, 'artist', sg.artist, 'coverMd5', sg.cover_md5) from songs sg where sg.id = ${posts.songId})`,
   imageIds: posts.imageIds,
   voiceUrl: sql<string | null>`${posts.voice}->>'url'`,
   hasPoll: sql<boolean>`${posts.poll} is not null`,
@@ -583,7 +584,7 @@ router.post("/posts/:id/attachments/images{/:imageId}", async (req, res, next) =
 router.delete("/posts/:id/attachments/:kind{/:imageId}", async (req, res) => {
   const viewer = await requireAdminWrite(req);
   const id = z.uuid().safeParse(req.params.id);
-  const kind = z.enum(["gif", "voice", "images", "all"]).safeParse(req.params.kind);
+  const kind = z.enum(["gif", "voice", "song", "images", "all"]).safeParse(req.params.kind);
   const image = postImageId.optional().safeParse(req.params.imageId);
   if (!id.success || !kind.success || !image.success || (image.data && kind.data !== "images"))
     throw new AuthError(404, "attachment_not_found");
@@ -599,6 +600,7 @@ router.delete("/posts/:id/attachments/:kind{/:imageId}", async (req, res) => {
       authorId: posts.authorId,
       gif: posts.gif,
       voice: posts.voice,
+      songId: posts.songId,
       imageIds: posts.imageIds,
       hasPoll: sql<boolean>`${posts.poll} is not null`,
       hasText: sql<boolean>`${posts.content} ~ '[^[:space:]]'`,
@@ -607,13 +609,14 @@ router.delete("/posts/:id/attachments/:kind{/:imageId}", async (req, res) => {
     const clearAll = attachmentKind === "all";
     const removeGif = clearAll || attachmentKind === "gif";
     const removeVoice = clearAll || attachmentKind === "voice";
+    const removeSong = clearAll || attachmentKind === "song";
     const removeImages = clearAll || attachmentKind === "images";
     const remainingImages = !removeImages ? post.imageIds : imageId ? post.imageIds.filter((id) => id !== imageId) : [];
     const hasAttachment = (removeGif && post.gif) || (removeVoice && post.voice) ||
-      remainingImages.length < post.imageIds.length || (clearAll && post.hasPoll);
+      (removeSong && post.songId !== null) || remainingImages.length < post.imageIds.length || (clearAll && post.hasPoll);
     if (!hasAttachment) return;
     const keepsAttachment = (!clearAll && post.hasPoll) || (!removeGif && post.gif) ||
-      (!removeVoice && post.voice) || remainingImages.length > 0;
+      (!removeVoice && post.voice) || (!removeSong && post.songId !== null) || remainingImages.length > 0;
     if (!post.hasText && !keepsAttachment)
       throw new AuthError(409, "attachment_required");
     if (!ground) throw new AuthError(400, "ground_required");
@@ -621,6 +624,7 @@ router.delete("/posts/:id/attachments/:kind{/:imageId}", async (req, res) => {
     const fields = {
       gif: removeGif ? null : undefined,
       voice: removeVoice ? null : undefined,
+      songId: removeSong ? null : undefined,
       imageIds: removeImages ? remainingImages : undefined,
       poll: clearAll ? null : undefined,
     };
@@ -640,7 +644,7 @@ router.delete("/posts/:id/attachments/:kind{/:imageId}", async (req, res) => {
       actorId: viewer.id, actorHandle: actor.handle, targetId: id.data,
       targetHandle: author?.handle ?? "",
       action: imageId ? "removeImage" :
-        { all: "clearAttachments", gif: "removeGif", voice: "removeVoice", images: "removeImages" }[attachmentKind],
+        { all: "clearAttachments", gif: "removeGif", voice: "removeVoice", song: "removeSong", images: "removeImages" }[attachmentKind],
     });
     await publishLiveChange(tx, await affectedPostIds(tx, id.data));
     return key;
