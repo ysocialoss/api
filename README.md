@@ -20,6 +20,11 @@ docker run --rm --network ysocial --env-file ./api/.env ysocial-api-migrate
 docker run -d --name api --network ysocial --env-file ./api/.env ysocial-api
 ```
 
+Drizzle only applies migrations whose journal timestamp is newer than the newest applied one. A
+migration merged later with an older timestamp would be skipped without any error, so the migrate
+step refuses to run and names the timestamps when it finds one. Give new migrations a timestamp
+above every existing entry in `drizzle/meta/_journal.json`.
+
 The API listens on port 3100 and runs as the unprivileged `node` user. The runtime
 image contains production dependencies only. The separate `migrate` target
 includes Drizzle Kit and migration files. Environment files stay outside both
