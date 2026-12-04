@@ -43,6 +43,7 @@ import songs from "./songs.ts";
 import { userModeration } from "./moderation.ts";
 import { startRetention } from "./retention.ts";
 import { startSongLinks } from "./song-link-queue.ts";
+import { startImageMetadataBackfill } from "./storage/image-metadata-backfill.ts";
 import blocks from "./blocks.ts";
 import inviteRoutes from "./invites.ts";
 import auth from "./auth.ts";
@@ -175,6 +176,7 @@ if (import.meta.main) {
   let stopGithubRefresh = () => {};
   let stopRetention = () => {};
   let stopSongLinks = () => {};
+  let stopImageMetadata = () => {};
   const stopMemoryMonitor = startMemoryMonitor();
   const server = app.listen(env.PORT, () =>
     console.info(`API listening on port ${env.PORT}`),
@@ -197,6 +199,7 @@ if (import.meta.main) {
       stopGithubRefresh();
       stopRetention();
       stopSongLinks();
+      stopImageMetadata();
       stopMemoryMonitor();
       setTimeout(() => {
         server.close(() => { void pool.end(); });
@@ -297,6 +300,7 @@ if (import.meta.main) {
     stopGithubRefresh = startGithubRefresh();
     stopRetention = startRetention();
     stopSongLinks = startSongLinks();
+    stopImageMetadata = startImageMetadataBackfill();
     startupReady = true;
   } catch (error) {
     if (!shutdown.signal.aborted) {
