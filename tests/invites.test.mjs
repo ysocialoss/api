@@ -177,6 +177,52 @@ test("invites respect the allowance, are redeemed once and approve the new user"
     const { rows: [logged] } = await query("SELECT count(*)::int AS n FROM moderation_activity WHERE action = 'setInviteAllowance'");
     assert.equal(logged.n, 2);
 
+    const staffCall = (path, method = "GET", body, token = staff.token) => fetch(base + path, {
+      method,
+      headers: { Cookie: `session=${token}`, Origin: "http://localhost:3200", "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const listedFeatures = await (await staffCall("/api/admin/features")).json();
+    assert.deepEqual(listedFeatures.features.map((feature) => feature.id), ["invites"]);
+    assert.equal((await staffCall("/api/admin/features", "GET", undefined, inviter.token)).status, 403);
+    const before = await (await staffCall("/api/admin/features/invites")).json();
+    assert.deepEqual(before, { allowance: 2, standard: 2, changed: false, customUsers: 0, followingUsers: before.followingUsers, canEdit: true });
+    assert.ok(before.followingUsers >= 2);
+
+    assert.equal((await staffCall("/api/admin/features/invites", "PUT", { allowance: 9 }, inviter.token)).status, 403);
+    assert.equal((await staffCall("/api/admin/features/invites", "PUT", { allowance: -1 })).status, 400);
+    assert.equal((await staffCall("/api/admin/features/invites", "PUT", { allowance: 1001 })).status, 400);
+    assert.equal((await staffCall("/api/admin/features/invites", "PUT", { allowance: 2.5 })).status, 400);
+    assert.equal((await staffCall("/api/admin/features/invites", "PUT", {})).status, 400);
+
+    const custom = await member("custom", true);
+    assert.equal((await staffCall(`/api/admin/users/${custom.id}/invites`, "PATCH", { allowance: 1 })).status, 204);
+    const raised = await staffCall("/api/admin/features/invites", "PUT", { allowance: 5 });
+    assert.equal(raised.status, 200);
+    const raisedBody = await raised.json();
+    assert.equal(raisedBody.allowance, 5);
+    assert.equal(raisedBody.changed, true);
+    assert.equal(raisedBody.customUsers, 1);
+    const shared = await (await call(inviter.token, "/api/invites")).json();
+    assert.equal(shared.allowance, 5, "everyone without a custom allowance follows the new default");
+    assert.equal((await (await call(custom.token, "/api/invites")).json()).allowance, 1, "a custom allowance keeps its own count");
+    const sharedDetail = await (await staffCall(`/api/admin/user/${inviter.id}`)).json();
+    assert.equal(sharedDetail.invites.allowance, 5);
+    assert.equal(sharedDetail.invites.override, null);
+
+    for (let sent = shared.used; sent < 5; sent += 1)
+      assert.equal((await call(inviter.token, "/api/invites", "POST")).status, 201);
+    assert.equal((await call(inviter.token, "/api/invites", "POST")).status, 409);
+
+    const lowered = await (await staffCall("/api/admin/features/invites", "PUT", { allowance: 0 })).json();
+    assert.equal(lowered.allowance, 0);
+    assert.equal((await (await call(inviter.token, "/api/invites")).json()).remaining, 0);
+    const restored = await (await staffCall("/api/admin/features/invites", "PUT", { allowance: null })).json();
+    assert.deepEqual([restored.allowance, restored.changed], [2, false]);
+    assert.equal((await staffCall("/api/admin/features/invites", "PUT", { allowance: null })).status, 200);
+    const { rows: [defaults] } = await query("SELECT count(*)::int AS n FROM moderation_activity WHERE action = 'setDefaultInviteAllowance'");
+    assert.equal(defaults.n, 3, "unchanged saves are not logged");
+
     const selfInvite = await (await call(inviter.token, "/api/invites", "POST")).json();
     await query("UPDATE users SET approved_at = NULL WHERE id = $1", [inviter.id]);
     assert.equal(
