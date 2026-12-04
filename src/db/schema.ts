@@ -450,6 +450,13 @@ export const apiQuotas = pgTable("api_quotas", {
   availableAt: timestamp("available_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const appSettings = pgTable("app_settings", {
+  key: text().primaryKey(),
+  value: jsonb().notNull(),
+  updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "set null" }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const posts = pgTable(
   "posts",
   {
