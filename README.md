@@ -45,6 +45,14 @@ of public posts is sent, without user identifiers. Results are cached in memory,
 account is limited to 40 translations per 10 minutes, and at most 6 run at once. Direct
 messages are never translated, because the server cannot read them.
 
+# Image placeholders
+
+Post images carry their size and a blurhash. Migration `0086_post_image_metadata` only adds the
+columns, so images stored before it have none. Every pod runs a background worker that fills them in
+one image at a time (a few seconds apart, rechecking every six hours), reading the bytes from R2 or
+from the database row. `pnpm storage:backfill-image-meta` runs the same work once from a shell, and
+`--dry-run` only counts the images that are still missing.
+
 # Songs
 
 Posts can carry a song. Search, metadata, cover art and previews come from the public Deezer
