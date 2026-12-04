@@ -55,12 +55,19 @@ viewer reads the same row instead of calling Deezer again. Preview URLs expire a
 minutes and are refreshed on demand.
 
 Outbound HTTPS must be allowed to `api.deezer.com`, `cdn-images.dzcdn.net`,
-`cdnt-preview.dzcdn.net` and, with a key, `api.song.link`. Deezer allows 50 requests per 5
+`cdnt-preview.dzcdn.net` and, with a key, `api.odesli.co`. Deezer allows 50 requests per 5
 seconds per IP, so each pod spends at most `DEEZER_REQUESTS_PER_WINDOW` (default 15) of them.
 
-Links to Spotify, Apple Music, SoundCloud and Qobuz come from the Songlink API and need
-`SONGLINK_API_KEY`. Without it the web client shows those services greyed out with a "Soon"
-tooltip and links only Deezer.
+Links to other streaming services come from the Odesli (Songlink) `/matches` endpoint and need
+`SONGLINK_API_KEY`. Only songs that a post uses are looked up, one at a time, newest first, by a
+worker that every pod runs. The pods share one request budget (`SONGLINK_REQUESTS_PER_MINUTE`,
+default 2) through the `api_quotas` table, so adding pods never exceeds the key's limit. A song
+with the same ISRC as one that is already resolved reuses its links without a request. On a 429
+the whole fleet pauses for the time in `Retry-After` (at least a minute, at most two hours) and
+the song is tried again afterwards; outages back off from five minutes to six hours. Until the
+links arrive the web client hides the services row, then shows it. Without a key only Deezer is
+linked. Services that Odesli does not return for any of our songs (Qobuz, Spinrilla, Google Play)
+are not supported.
 
 # Error codes
 

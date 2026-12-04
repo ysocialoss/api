@@ -81,7 +81,7 @@ test("songs are searched, cached on selection, attached to posts and drafts, and
         calls.push(`cover ${target.pathname}`);
         return new Response(Buffer.from([0xff, 0xd8, 0xff]), { headers: { "content-type": "image/jpeg" } });
       }
-      if (target.hostname === "api.song.link") {
+      if (target.hostname === "api.odesli.co") {
         calls.push(`songlink ${target.searchParams.get("url")}`);
         return songlink(target);
       }
@@ -171,7 +171,7 @@ test("songs are searched, cached on selection, attached to posts and drafts, and
       assert.deepEqual(song, {
         id: 5, title: "Song 5", artist: "Artist 5", album: "The Album", coverMd5: md5("a"), duration: 200,
         explicit: false, hasPreview: true, deezerUrl: "https://www.deezer.com/track/5",
-        links: { deezer: "https://www.deezer.com/track/5" }, linksResolved: false,
+        links: { deezer: "https://www.deezer.com/track/5" }, linksResolved: false, linksPending: false,
       });
       assert.equal(deezerCalls(), before + 1);
       const { rows: [row] } = await query("SELECT *, release_date::text AS released FROM songs WHERE id = 5");
@@ -290,56 +290,134 @@ test("songs are searched, cached on selection, attached to posts and drafts, and
       await assert.rejects(query("DELETE FROM songs WHERE id = 5"), /foreign key/);
     });
 
-    await t.test("other services are linked only when Songlink answers with their own hosts", async () => {
-      const before = calls.filter((entry) => entry.startsWith("songlink")).length;
+    await t.test("links come from a paced queue that survives rate limits and reuses known answers", async () => {
+      const { processSongLinkQueue } = await import("../src/song-link-queue.ts");
+      const asked = () => calls.filter((entry) => entry.startsWith("songlink"));
+      const open = () => query("UPDATE api_quotas SET available_at = now() - interval '1 second'");
+      const due = (id) => query("UPDATE songs SET links_retry_at = now() - interval '1 second' WHERE id = $1", [id]);
+      const stored = async (id) => (await query("SELECT * FROM songs WHERE id = $1", [id])).rows[0];
+      const post = async (songId) => {
+        const response = await call(alice, "POST", "/api/posts", { content: "", songId });
+        assert.equal(response.status, 201);
+        return (await response.json()).post;
+      };
+
+      await query("UPDATE songs SET links_source = 'songlink' WHERE id < 30");
       await call(alice, "POST", "/api/songs/30/select");
-      assert.equal(calls.filter((entry) => entry.startsWith("songlink")).length, before, "no key, no Songlink call");
+      assert.equal(asked().length, 0, "no key, no Songlink call");
+      assert.equal((await (await call(alice, "GET", "/api/songs/30")).json()).song.linksPending, false);
 
       env.SONGLINK_API_KEY = "test-key";
       try {
+        const picked = (await (await call(alice, "POST", "/api/songs/31/select")).json()).song;
+        assert.equal(asked().length, 0, "selecting a song never asks Songlink");
+        assert.deepEqual(picked.links, { deezer: "https://www.deezer.com/track/31" });
+        assert.equal(picked.linksPending, true);
+        assert.equal(await processSongLinkQueue(), false, "a song nobody posted is not worth a request");
+
+        const mine = await post(31);
+        assert.equal(mine.song.linksPending, true);
+        assert.equal(mine.song.linksResolved, false);
+
         songlink = () => new Response("down", { status: 500 });
-        const attempt = await call(alice, "POST", "/api/songs/31/select");
-        const unavailable = (await attempt.json()).song ?? assert.fail(`select answered ${attempt.status}`);
-        assert.deepEqual(Object.keys(unavailable.links), ["deezer"]);
-        assert.equal(unavailable.linksResolved, false);
+        await open();
+        assert.equal(await processSongLinkQueue(), true);
+        assert.equal(asked().length, 1);
+        let row = await stored(31);
+        assert.equal(row.links_source, "deezer");
+        assert.equal(row.links_attempts, 1);
+        assert.ok(row.links_retry_at.getTime() > Date.now() + 60_000, "an outage is retried later");
+        await open();
+        assert.equal(await processSongLinkQueue(), false, "the retry is not due yet");
+        assert.equal(asked().length, 1);
+
+        songlink = () => new Response("slow down", { status: 429, headers: { "retry-after": "900" } });
+        await due(31);
+        await open();
+        assert.equal(await processSongLinkQueue(), true);
+        assert.equal(asked().length, 2);
+        row = await stored(31);
+        assert.equal(row.links_attempts, 1, "a rate limit is not the song's fault");
+        assert.ok(row.links_retry_at.getTime() > Date.now() + 800_000);
+        const { rows: [quota] } = await query("SELECT available_at FROM api_quotas WHERE name = 'songlink'");
+        assert.ok(quota.available_at.getTime() > Date.now() + 800_000, "every pod backs off");
+        await due(31);
+        assert.equal(await processSongLinkQueue(), false, "no request while the quota is held");
+        assert.equal(asked().length, 2);
+        assert.equal((await (await call(bob, "GET", "/api/songs/31")).json()).song.linksPending, true);
 
         songlink = () => new Response(JSON.stringify({
-          linksByPlatform: {
+          links: {
             spotify: { url: "https://open.spotify.com/track/abc" },
-            appleMusic: { url: "https://music.apple.com/us/album/x/1?i=2" },
+            appleMusic: { url: "https://geo.music.apple.com/de/album/_/1?i=2" },
             soundcloud: { url: "https://evil.example/soundcloud.com/x" },
             tidal: { url: "javascript:alert(1)" },
-            deezer: { url: "https://www.deezer.com/track/32" },
-            itunes: { url: "https://itunes.apple.com/us/album/x/1?i=2" },
-            amazonStore: { url: "https://www.amazon.com/dp/B000" },
+            deezer: { url: "https://www.deezer.com/track/31" },
+            amazonStore: { url: "https://amazon.com/dp/B000" },
+            qobuz: { url: "https://www.qobuz.com/track/1" },
             googleStore: { url: "https://play.google.com/store/music/album?id=B1" },
-            google: { url: "https://evil.example/play.google.com" },
             someNewService: { url: "https://new.example/track" },
           },
-        }), { headers: { "content-type": "application/json" } });
-        const resolved = (await (await call(alice, "POST", "/api/songs/32/select")).json()).song;
+        }), { headers: { "content-type": "application/json", "x-ratelimit-remaining": "1" } });
+        await open();
+        assert.equal(await processSongLinkQueue(), true);
+        assert.equal(asked().at(-1), "songlink https://www.deezer.com/track/31");
+        const resolved = (await (await call(bob, "GET", "/api/songs/31")).json()).song;
         assert.equal(resolved.linksResolved, true);
+        assert.equal(resolved.linksPending, false);
         assert.deepEqual(resolved.links, {
           spotify: "https://open.spotify.com/track/abc",
-          appleMusic: "https://music.apple.com/us/album/x/1?i=2",
-          deezer: "https://www.deezer.com/track/32",
-          itunes: "https://itunes.apple.com/us/album/x/1?i=2",
-          amazonStore: "https://www.amazon.com/dp/B000",
-          googleStore: "https://play.google.com/store/music/album?id=B1",
+          appleMusic: "https://geo.music.apple.com/de/album/_/1?i=2",
+          deezer: "https://www.deezer.com/track/31",
+          amazonStore: "https://amazon.com/dp/B000",
         });
-        const asked = calls.filter((entry) => entry.startsWith("songlink")).at(-1);
-        assert.equal(asked, "songlink https://www.deezer.com/track/32");
-        const cached = calls.length;
-        const again = (await (await call(bob, "POST", "/api/songs/32/select")).json()).song;
-        assert.deepEqual(again.links, resolved.links);
-        assert.equal(calls.length, cached, "cached links are reused");
+        const shown = await (await call(bob, "GET", `/api/posts/${mine.id}`)).json();
+        assert.equal((shown.post ?? shown).song.links.spotify, "https://open.spotify.com/track/abc");
 
-        const linked = await call(alice, "POST", "/api/posts", { content: "", songId: 32 });
-        assert.equal(linked.status, 201);
-        const { post: linkedPost } = await linked.json();
-        assert.equal(linkedPost.song.links.spotify, "https://open.spotify.com/track/abc");
-        const fetched = await (await call(bob, "GET", `/api/posts/${linkedPost.id}`)).json();
-        assert.equal((fetched.post ?? fetched).song.linksResolved, true);
+        await call(alice, "POST", "/api/songs/33/select");
+        await query("UPDATE songs SET isrc = 'ISRC31' WHERE id = 33");
+        await post(33);
+        const before = asked().length;
+        await open();
+        await processSongLinkQueue();
+        assert.equal(asked().length, before, "a recording with a known ISRC reuses its links");
+        const adopted = (await (await call(bob, "GET", "/api/songs/33")).json()).song;
+        assert.equal(adopted.linksResolved, true);
+        assert.equal(adopted.links.spotify, "https://open.spotify.com/track/abc");
+        assert.equal(adopted.links.deezer, "https://www.deezer.com/track/33");
+
+        await call(alice, "POST", "/api/songs/34/select");
+        await call(alice, "POST", "/api/songs/35/select");
+        await post(34);
+        await post(35);
+        songlink = () => new Response("{}", { status: 404 });
+        const paced = asked().length;
+        await open();
+        assert.equal(await processSongLinkQueue(), true);
+        assert.equal(await processSongLinkQueue(), false, "one request per pacing slot");
+        assert.equal(asked().length, paced + 1);
+
+        for (let round = 0; round < 3; round += 1) {
+          await query("UPDATE songs SET links_retry_at = now() - interval '1 second' WHERE links_source = 'deezer' AND id IN (34, 35)");
+          await open();
+          await processSongLinkQueue();
+          await open();
+          await processSongLinkQueue();
+        }
+        for (const id of [34, 35]) {
+          const missing = await stored(id);
+          assert.equal(missing.links_source, "songlink", "a song Songlink does not know stops being retried");
+          assert.deepEqual(missing.links, { deezer: `https://www.deezer.com/track/${id}` });
+        }
+
+        songlink = () => new Response(JSON.stringify({ linksByPlatform: { spotify: { url: "https://open.spotify.com/track/old" } } }), { headers: { "content-type": "application/json" } });
+        await call(alice, "POST", "/api/songs/32/select");
+        const linked = await post(32);
+        await open();
+        await processSongLinkQueue();
+        assert.equal((await stored(32)).links.spotify, "https://open.spotify.com/track/old");
+        assert.equal((await call(alice, "GET", `/api/songs/${linked.song.id}`)).status, 200);
+        assert.equal((await call(alice, "GET", "/api/songs/999999")).status, 404);
       } finally {
         delete env.SONGLINK_API_KEY;
       }
