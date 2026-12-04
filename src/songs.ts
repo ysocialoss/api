@@ -8,7 +8,8 @@ import { requireApprovedUser } from "./auth/request.ts";
 import { db } from "./db/index.ts";
 import { songs, type SongLinks } from "./db/schema.ts";
 import { coverHash, coverSizes, coverUrl, fetchTrack, searchTracks, type SearchResult } from "./deezer.ts";
-import { resolveSongLinks, songLinksEnabled } from "./song-links.ts";
+import { adoptKnownLinks } from "./song-link-queue.ts";
+import { songLinksEnabled } from "./song-links.ts";
 
 type SongRow = typeof songs.$inferSelect;
 
@@ -24,6 +25,7 @@ export type SongPayload = {
   deezerUrl: string;
   links: SongLinks;
   linksResolved: boolean;
+  linksPending: boolean;
 };
 
 export function songPayload(row: SongRow): SongPayload {
@@ -39,11 +41,11 @@ export function songPayload(row: SongRow): SongPayload {
     deezerUrl: row.deezerUrl,
     links: { ...row.links, deezer: row.deezerUrl },
     linksResolved: row.linksSource === "songlink",
+    linksPending: songLinksEnabled() && row.linksSource === "deezer",
   };
 }
 
 const metadataLifetime = 30 * 24 * 60 * 60_000;
-const linksRetry = 24 * 60 * 60_000;
 const previewMargin = 90_000;
 
 const lookups = new Map<number, Promise<SongRow>>();
@@ -79,21 +81,10 @@ async function storeTrack(id: number, cached: SongRow | undefined) {
   return row;
 }
 
-async function withLinks(row: SongRow) {
-  if (!songLinksEnabled() || row.linksSource === "songlink") return row;
-  if (row.linksCheckedAt && Date.now() - row.linksCheckedAt.getTime() < linksRetry) return row;
-  const resolved = await resolveSongLinks(row.deezerUrl);
-  if (!resolved) return row;
-  const found = Object.keys(resolved).length > 0;
-  const [updated] = await db
-    .update(songs)
-    .set({
-      linksCheckedAt: sql`now()`,
-      ...(found ? { links: { ...resolved, deezer: row.deezerUrl }, linksSource: "songlink" } : {}),
-    })
-    .where(eq(songs.id, row.id))
-    .returning();
-  return updated ?? row;
+async function withKnownLinks(row: SongRow) {
+  if (!songLinksEnabled() || row.linksSource === "songlink" || !row.isrc) return row;
+  await adoptKnownLinks(row.id);
+  return (await cachedSong(row.id)) ?? row;
 }
 
 export function selectSong(id: number): Promise<SongRow> {
@@ -104,16 +95,10 @@ export function selectSong(id: number): Promise<SongRow> {
     const fresh = cached && Date.now() - cached.fetchedAt.getTime() < metadataLifetime
       ? cached
       : await storeTrack(id, cached);
-    return withLinks(fresh);
+    return withKnownLinks(fresh);
   })().finally(() => lookups.delete(id));
   lookups.set(id, started);
   return started;
-}
-
-export async function refreshSongLinks(id: number) {
-  const row = await cachedSong(id);
-  if (!row) return null;
-  return withLinks({ ...row, linksCheckedAt: null });
 }
 
 export async function songExists(id: number) {
@@ -192,6 +177,15 @@ router.post("/:id/select", async (req, res) => {
   if (!id.success) throw new AuthError(404, "song_not_found");
   res.set("Cache-Control", "no-store");
   res.json({ song: songPayload(await selectSong(id.data)) });
+});
+
+router.get("/:id", async (req, res) => {
+  const id = songId.safeParse(req.params.id);
+  if (!id.success) throw new AuthError(404, "song_not_found");
+  const row = await cachedSong(id.data);
+  if (!row) throw new AuthError(404, "song_not_found");
+  res.set("Cache-Control", "no-store");
+  res.json({ song: songPayload(row) });
 });
 
 router.get("/covers/:hash", async (req, res) => {

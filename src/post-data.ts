@@ -3,6 +3,7 @@ import { alias } from "drizzle-orm/pg-core";
 import { postLikes, postReposts, postSaves, posts, profilePins, users } from "./db/schema.ts";
 import { avatarUrlSelection, eveStarJson, type EveStar, paintJson, type UserPaint, userSelection } from "./user-data.ts";
 import type { PollDefinition } from "./poll-schema.ts";
+import { songLinksEnabled } from "./song-links.ts";
 
 const previewAvatarUrl = avatarUrlSelection(alias(users, "u"));
 const previewPaint = paintJson(sql`u.paint_id`);
@@ -46,13 +47,15 @@ export type PostSong = {
   deezerUrl: string;
   links: Record<string, string>;
   linksResolved: boolean;
+  linksPending: boolean;
 };
 export const songSql = (id: ReturnType<typeof sql>) => sql<PostSong | null>`(
   select jsonb_build_object('id', sg.id, 'title', sg.title, 'artist', sg.artist, 'album', sg.album,
     'coverMd5', sg.cover_md5, 'duration', sg.duration, 'explicit', sg.explicit,
     'hasPreview', sg.preview_url is not null, 'deezerUrl', sg.deezer_url,
     'links', sg.links || jsonb_build_object('deezer', sg.deezer_url),
-    'linksResolved', sg.links_source = 'songlink')
+    'linksResolved', sg.links_source = 'songlink',
+    'linksPending', sg.links_source = 'deezer' and ${songLinksEnabled()})
   from songs sg where sg.id = ${id}
 )`;
 
@@ -62,7 +65,9 @@ export const postFields = {
   content: posts.content,
   gif: posts.gif,
   voice: posts.voice,
-  song: songSql(sql`${posts.songId}`),
+  get song() {
+    return songSql(sql`${posts.songId}`);
+  },
   imageIds: posts.imageIds,
   images: imageMetaSql(sql`${posts.imageIds}`),
   createdAt: posts.createdAt,
