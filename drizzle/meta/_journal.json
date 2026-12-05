@@ -652,6 +652,13 @@
       "when": 1795973700000,
       "tag": "0093_app_settings",
       "breakpoints": true
+    },
+    {
+      "idx": 100,
+      "version": "7",
+      "when": 1795974400000,
+      "tag": "0100_events",
+      "breakpoints": true
     }
   ]
 }

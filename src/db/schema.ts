@@ -968,6 +968,132 @@ export const userPaints = pgTable("user_paints", {
   grantedAt: timestamp("granted_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [primaryKey({ columns: [table.userId, table.paintId] }), index("user_paints_paint_idx").on(table.paintId)]);
 
+export const eventVisibility = pgEnum("event_visibility", ["draft", "published", "archived"]);
+export const eventStageKind = pgEnum("event_stage_kind", ["info", "submission", "review", "voting", "results"]);
+export const eventSubmissionStatus = pgEnum("event_submission_status", ["pending", "approved", "rejected", "withdrawn"]);
+
+export type EventSettings = {
+  maxSubmissionsPerUser: number;
+  votesPerUser: number | null;
+  showLiveCounts: boolean;
+  anonymize: boolean;
+  requireReview: boolean;
+  minAccountAgeDays: number;
+};
+
+export type EventFieldType = "text" | "longtext" | "url" | "image" | "select" | "checkbox";
+
+export type EventField = {
+  key: string;
+  label: string;
+  type: EventFieldType;
+  required: boolean;
+  help?: string;
+  maxLength?: number;
+  choices?: string[];
+};
+
+export const events = pgTable("events", {
+  id: uuid().defaultRandom().primaryKey(),
+  slug: text().notNull().unique("events_slug_unique"),
+  title: text().notNull(),
+  tagline: text().notNull().default(""),
+  description: text().notNull().default(""),
+  rules: text().notNull().default(""),
+  reward: text().notNull().default(""),
+  coverAssetId: uuid("cover_asset_id").references((): AnyPgColumn => eventAssets.id, { onDelete: "set null" }),
+  coverSquareAssetId: uuid("cover_square_asset_id").references((): AnyPgColumn => eventAssets.id, { onDelete: "set null" }),
+  visibility: eventVisibility().notNull().default("draft"),
+  stageOverrideId: uuid("stage_override_id").references((): AnyPgColumn => eventStages.id, { onDelete: "set null" }),
+  settings: jsonb().$type<EventSettings>().notNull(),
+  fields: jsonb().$type<EventField[]>().notNull().default([]),
+  resultsPublishedAt: timestamp("results_published_at", { withTimezone: true }),
+  createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  check("events_slug_check", sql`${table.slug} ~ '^[a-z0-9][a-z0-9-]{1,48}$'`),
+  check("events_text_check", sql`char_length(${table.title}) between 1 and 120 and char_length(${table.tagline}) <= 200 and char_length(${table.description}) <= 20000 and char_length(${table.rules}) <= 20000 and char_length(${table.reward}) <= 20000`),
+  index("events_visibility_idx").on(table.visibility, table.createdAt.desc()),
+]);
+
+export const eventStages = pgTable("event_stages", {
+  id: uuid().defaultRandom().primaryKey(),
+  eventId: uuid("event_id").notNull().references(() => events.id, { onDelete: "cascade" }),
+  kind: eventStageKind().notNull(),
+  title: text().notNull(),
+  blurb: text().notNull().default(""),
+  startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
+  endsAt: timestamp("ends_at", { withTimezone: true }).notNull(),
+}, (table) => [
+  check("event_stages_range_check", sql`${table.endsAt} > ${table.startsAt}`),
+  check("event_stages_text_check", sql`char_length(${table.title}) between 1 and 80 and char_length(${table.blurb}) <= 500`),
+  index("event_stages_event_idx").on(table.eventId, table.startsAt),
+]);
+
+export const eventAssets = pgTable("event_assets", {
+  id: uuid().defaultRandom().primaryKey(),
+  eventId: uuid("event_id").notNull().references(() => events.id, { onDelete: "cascade" }),
+  objectKey: text("object_key").notNull().unique("event_assets_object_key_unique"),
+  width: integer().notNull(),
+  height: integer().notNull(),
+  blurhash: text(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [index("event_assets_event_idx").on(table.eventId)]);
+
+export const eventSubmissions = pgTable("event_submissions", {
+  id: uuid().defaultRandom().primaryKey(),
+  eventId: uuid("event_id").notNull().references(() => events.id, { onDelete: "cascade" }),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  data: jsonb().$type<Record<string, string | boolean>>().notNull(),
+  status: eventSubmissionStatus().notNull().default("pending"),
+  reviewNote: text("review_note"),
+  feedback: text(),
+  reviewedBy: uuid("reviewed_by").references(() => users.id, { onDelete: "set null" }),
+  reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  check("event_submissions_notes_check", sql`char_length(${table.reviewNote}) <= 2000 and char_length(${table.feedback}) <= 1000`),
+  index("event_submissions_queue_idx").on(table.eventId, table.status, table.createdAt.desc(), table.id.desc()),
+  index("event_submissions_user_idx").on(table.eventId, table.userId),
+]);
+
+export const eventSubmissionImages = pgTable("event_submission_images", {
+  id: uuid().defaultRandom().primaryKey(),
+  eventId: uuid("event_id").notNull().references(() => events.id, { onDelete: "cascade" }),
+  uploaderId: uuid("uploader_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  submissionId: uuid("submission_id").references(() => eventSubmissions.id, { onDelete: "cascade" }),
+  objectKey: text("object_key").notNull().unique("event_submission_images_object_key_unique"),
+  width: integer().notNull(),
+  height: integer().notNull(),
+  blurhash: text(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+}, (table) => [
+  index("event_submission_images_submission_idx").on(table.submissionId),
+  index("event_submission_images_pending_idx").on(table.uploaderId, table.expiresAt).where(sql`${table.submissionId} IS NULL`),
+]);
+
+export const eventVotes = pgTable("event_votes", {
+  submissionId: uuid("submission_id").notNull().references(() => eventSubmissions.id, { onDelete: "cascade" }),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  eventId: uuid("event_id").notNull().references(() => events.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  primaryKey({ columns: [table.submissionId, table.userId] }),
+  index("event_votes_user_idx").on(table.eventId, table.userId),
+]);
+
+export const eventResults = pgTable("event_results", {
+  eventId: uuid("event_id").notNull().references(() => events.id, { onDelete: "cascade" }),
+  submissionId: uuid("submission_id").notNull().references(() => eventSubmissions.id, { onDelete: "cascade" }),
+  place: smallint().notNull(),
+  note: text(),
+}, (table) => [
+  primaryKey({ columns: [table.eventId, table.submissionId] }),
+  check("event_results_place_check", sql`${table.place} >= 1 and char_length(${table.note}) <= 500`),
+]);
+
 export const changelogApps = ["api", "web", "web-admin", "android", "mobile"] as const;
 export const changelogCategory = pgEnum("changelog_category", ["new", "improved", "fixed", "removed", "technical"]);
 
