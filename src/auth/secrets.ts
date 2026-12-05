@@ -25,16 +25,16 @@ export function encrypt(tokens: unknown) {
     "base64url",
   );
 }
-export function decrypt(value: string) {
+export function decryptJson(value: string): unknown {
   const data = Buffer.from(value, "base64url");
   const cipher = createDecipheriv("aes-256-gcm", key(), data.subarray(0, 12));
   cipher.setAuthTag(data.subarray(12, 28));
-  return tokensSchema.parse(
-    JSON.parse(
-      Buffer.concat([
-        cipher.update(data.subarray(28)),
-        cipher.final(),
-      ]).toString("utf8"),
+  return JSON.parse(
+    Buffer.concat([cipher.update(data.subarray(28)), cipher.final()]).toString(
+      "utf8",
     ),
   );
+}
+export function decrypt(value: string) {
+  return tokensSchema.parse(decryptJson(value));
 }

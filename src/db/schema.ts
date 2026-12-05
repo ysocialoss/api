@@ -281,6 +281,8 @@ export const oauthTransactions = pgTable("oauth_transactions", {
   admin: boolean().notNull().default(false),
   verifier: text().notNull(),
   nonce: text().notNull(),
+  appRedirect: text("app_redirect"),
+  appChallenge: text("app_challenge"),
   inviteCode: text("invite_code"),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 });
@@ -410,6 +412,17 @@ export const authSessions = pgTable("auth_sessions", {
   refreshAfter: timestamp("refresh_after", { withTimezone: true }).notNull(),
   retryAfter: timestamp("retry_after", { withTimezone: true }),
   refreshFailures: integer("refresh_failures").notNull().default(0),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+});
+
+export const appLoginCodes = pgTable("app_login_codes", {
+  codeHash: text("code_hash").primaryKey(),
+  sessionHash: text("session_hash")
+    .notNull()
+    .unique()
+    .references(() => authSessions.tokenHash, { onDelete: "cascade" }),
+  encryptedToken: text("encrypted_token").notNull(),
+  challenge: text().notNull(),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 });
 

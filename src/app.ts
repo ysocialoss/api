@@ -250,6 +250,8 @@ if (import.meta.main) {
       to_regclass('public.auth_sessions') IS NOT NULL AND
       to_regclass('public.auth_identities') IS NOT NULL AND
       to_regclass('public.oauth_transactions') IS NOT NULL AND
+      EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'oauth_transactions' AND column_name = 'app_redirect') AND
+      to_regclass('public.app_login_codes') IS NOT NULL AND
       to_regclass('public.connections') IS NOT NULL AND
       to_regclass('public.connection_link_attempts') IS NOT NULL AND
       to_regclass('public.user_domains') IS NOT NULL AND
