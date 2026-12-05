@@ -645,6 +645,20 @@
       "when": 1795800900000,
       "tag": "0091_songs",
       "breakpoints": true
+    },
+    {
+      "idx": 92,
+      "version": "7",
+      "when": 1795887300000,
+      "tag": "0092_song_link_queue",
+      "breakpoints": true
+    },
+    {
+      "idx": 93,
+      "version": "7",
+      "when": 1795973700000,
+      "tag": "0093_app_settings",
+      "breakpoints": true
     }
   ]
 }

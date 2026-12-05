@@ -447,14 +447,28 @@ export const songs = pgTable("songs", {
   links: jsonb().$type<SongLinks>().notNull().default(sql`'{}'::jsonb`),
   linksSource: text("links_source").notNull().default("deezer"),
   linksCheckedAt: timestamp("links_checked_at", { withTimezone: true }),
+  linksRetryAt: timestamp("links_retry_at", { withTimezone: true }),
+  linksAttempts: integer("links_attempts").notNull().default(0),
   fetchedAt: timestamp("fetched_at", { withTimezone: true }).notNull().defaultNow(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   check("songs_cover_check", sql`${table.coverMd5} IS NULL OR ${table.coverMd5} ~ '^[a-f0-9]{32}$'`),
   check("songs_duration_check", sql`${table.duration} >= 0`),
   check("songs_links_source_check", sql`${table.linksSource} IN ('deezer', 'songlink')`),
-  index("songs_links_source_idx").on(table.linksSource, table.linksCheckedAt),
+  index("songs_links_queue_idx").on(table.linksRetryAt).where(sql`${table.linksSource} = 'deezer'`),
 ]);
+
+export const apiQuotas = pgTable("api_quotas", {
+  name: text().primaryKey(),
+  availableAt: timestamp("available_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const appSettings = pgTable("app_settings", {
+  key: text().primaryKey(),
+  value: jsonb().notNull(),
+  updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "set null" }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
 
 export const posts = pgTable(
   "posts",

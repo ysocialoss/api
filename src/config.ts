@@ -14,6 +14,7 @@ export const env = z
     TRANSLATE_URL: blank(z.url({ protocol: /^https?$/ })),
     TRANSLATE_API_KEY: blank(z.string()),
     SONGLINK_API_KEY: blank(z.string()),
+    SONGLINK_REQUESTS_PER_MINUTE: z.coerce.number().int().min(1).max(600).default(2),
     DEEZER_REQUESTS_PER_WINDOW: z.coerce.number().int().min(2).max(1000).default(15),
     NSFW_CHECK_URL: z.url({ protocol: /^https?$/ }).optional(),
     R2: z.preprocess(() => process.env, r2ConfigSchema),
@@ -44,7 +45,7 @@ export const env = z
         const url = new URL(uri);
         return !["javascript:", "data:", "file:"].includes(url.protocol) && !url.search && !url.hash;
       }, { message: "APP_REDIRECT_URIS entries must be app URLs without query or fragment" }))),
-    INVITES_PER_USER: z.coerce.number().int().min(0).max(1000).default(3),
+    INVITES_PER_USER: z.coerce.number().int().min(0).max(1000).default(5),
     CNS_CLIENT_ID: z.string().min(1).default("ysocial"),
     CNS_DISCOVERY_URL: z
       .url()

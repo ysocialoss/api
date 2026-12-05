@@ -5,6 +5,7 @@ import { AuthError } from "./auth/provider.ts";
 import { requireAdminWrite, requireStaff, requireStaffWrite } from "./admin-access.ts";
 import adminActivity from "./admin-activity.ts";
 import adminChangelog from "./admin-changelog.ts";
+import adminFeatures from "./admin-features.ts";
 import adminSystem from "./admin-system.ts";
 import adminReports, { openReportCount } from "./admin-reports.ts";
 import { db } from "./db/index.ts";
@@ -26,7 +27,7 @@ import { hasTooManyBlankLines } from "./blank-lines.ts";
 import { imageFlagCutoff, maxPostImages, postImageUploadBody, processPostImage, savePostImage, sendPostImage, storedImage } from "./post-images.ts";
 import { stageAvatarUpload, stageBannerUpload } from "./storage/profile-upload.ts";
 import { randomUUID } from "node:crypto";
-import { effectiveInviteAllowance, inviteUsage } from "./invites.ts";
+import { effectiveInviteAllowance, inviteUsage, standardInviteAllowance } from "./invites.ts";
 
 const router = Router();
 router.use((_req, res, next) => {
@@ -41,6 +42,7 @@ router.use("/contact", adminContact);
 router.use("/activity", adminActivity);
 router.use("/system", adminSystem);
 router.use("/changelog", adminChangelog);
+router.use("/features", adminFeatures);
 
 router.get("/session", async (req, res) => {
   await requireStaff(req);
@@ -160,14 +162,15 @@ router.get("/user/:id", async (req, res) => {
     updatedAt: users.updatedAt,
   }).from(users).leftJoin(githubConnections, eq(githubConnections.userId, users.id)).where(eq(users.id, id));
   if (!user) throw new AuthError(404, "user_not_found");
-  const [[allowanceRow], used, [invitedBy]] = await Promise.all([
+  const [[allowanceRow], used, [invitedBy], standard] = await Promise.all([
     db.select({ override: users.inviteAllowance }).from(users).where(eq(users.id, id)),
     inviteUsage(db, id),
     db.select({ id: users.id, handle: users.handle }).from(invites)
       .innerJoin(users, eq(users.id, invites.inviterId)).where(eq(invites.redeemedBy, id)),
+    standardInviteAllowance(db),
   ]);
   const override = allowanceRow?.override ?? null;
-  const allowance = effectiveInviteAllowance(override);
+  const allowance = effectiveInviteAllowance(override, standard);
   res.json({
     ...formatUser(user), kind: "user",
     invites: { allowance, override, used, remaining: Math.max(0, allowance - used), invitedBy: invitedBy ?? null },

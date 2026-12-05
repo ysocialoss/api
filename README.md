@@ -20,6 +20,11 @@ docker run --rm --network ysocial --env-file ./api/.env ysocial-api-migrate
 docker run -d --name api --network ysocial --env-file ./api/.env ysocial-api
 ```
 
+Drizzle only applies migrations whose journal timestamp is newer than the newest applied one. A
+migration merged later with an older timestamp would be skipped without any error, so the migrate
+step refuses to run and names the timestamps when it finds one. Give new migrations a timestamp
+above every existing entry in `drizzle/meta/_journal.json`.
+
 The API listens on port 3100 and runs as the unprivileged `node` user. The runtime
 image contains production dependencies only. The separate `migrate` target
 includes Drizzle Kit and migration files. Environment files stay outside both
@@ -45,6 +50,14 @@ of public posts is sent, without user identifiers. Results are cached in memory,
 account is limited to 40 translations per 10 minutes, and at most 6 run at once. Direct
 messages are never translated, because the server cannot read them.
 
+# Image placeholders
+
+Post images carry their size and a blurhash. Migration `0086_post_image_metadata` only adds the
+columns, so images stored before it have none. Every pod runs a background worker that fills them in
+one image at a time (a few seconds apart, rechecking every six hours), reading the bytes from R2 or
+from the database row. `pnpm storage:backfill-image-meta` runs the same work once from a shell, and
+`--dry-run` only counts the images that are still missing.
+
 # Songs
 
 Posts can carry a song. Search, metadata, cover art and previews come from the public Deezer
@@ -55,12 +68,19 @@ viewer reads the same row instead of calling Deezer again. Preview URLs expire a
 minutes and are refreshed on demand.
 
 Outbound HTTPS must be allowed to `api.deezer.com`, `cdn-images.dzcdn.net`,
-`cdnt-preview.dzcdn.net` and, with a key, `api.song.link`. Deezer allows 50 requests per 5
+`cdnt-preview.dzcdn.net` and, with a key, `api.odesli.co`. Deezer allows 50 requests per 5
 seconds per IP, so each pod spends at most `DEEZER_REQUESTS_PER_WINDOW` (default 15) of them.
 
-Links to Spotify, Apple Music, SoundCloud and Qobuz come from the Songlink API and need
-`SONGLINK_API_KEY`. Without it the web client shows those services greyed out with a "Soon"
-tooltip and links only Deezer.
+Links to other streaming services come from the Odesli (Songlink) `/matches` endpoint and need
+`SONGLINK_API_KEY`. Only songs that a post uses are looked up, one at a time, newest first, by a
+worker that every pod runs. The pods share one request budget (`SONGLINK_REQUESTS_PER_MINUTE`,
+default 2) through the `api_quotas` table, so adding pods never exceeds the key's limit. A song
+with the same ISRC as one that is already resolved reuses its links without a request. On a 429
+the whole fleet pauses for the time in `Retry-After` (at least a minute, at most two hours) and
+the song is tried again afterwards; outages back off from five minutes to six hours. Until the
+links arrive the web client hides the services row, then shows it. Without a key only Deezer is
+linked. Services that Odesli does not return for any of our songs (Qobuz, Spinrilla, Google Play)
+are not supported.
 
 # Error codes
 

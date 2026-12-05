@@ -4,7 +4,7 @@ import { and, count, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { AuthError } from "./auth/provider.ts";
 import { requireOrigin, requireSessionUser, requireUser } from "./auth/request.ts";
-import { env } from "./config.ts";
+import { inviteAllowanceSetting, readSetting } from "./app-settings.ts";
 import { db } from "./db/index.ts";
 import { invites, users } from "./db/schema.ts";
 import { publishWaitlistChange } from "./live-events.ts";
@@ -14,7 +14,9 @@ type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 const lifetimeMs = 30 * 24 * 60 * 60 * 1000;
 export const inviteCodePattern = /^[A-Za-z0-9_-]{16,64}$/;
 
-export const effectiveInviteAllowance = (override: number | null) => override ?? env.INVITES_PER_USER;
+export const effectiveInviteAllowance = (override: number | null, standard: number) => override ?? standard;
+
+export const standardInviteAllowance = (database: Pick<typeof db, "select">) => readSetting(database, inviteAllowanceSetting);
 
 const stillCounts = (now: Date) => or(sql`${invites.redeemedAt} is not null`, gt(invites.expiresAt, now));
 
@@ -41,7 +43,7 @@ router.get("/", async (req, res) => {
   if (viewer.bannedAt) throw new AuthError(403, "account_banned");
   if (!viewer.approvedAt) throw new AuthError(403, "approval_required");
   const now = new Date();
-  const [[row], rows] = await Promise.all([
+  const [[row], rows, standard] = await Promise.all([
     db.select({ allowance: users.inviteAllowance }).from(users).where(eq(users.id, viewer.id)),
     db.select({
       id: invites.id,
@@ -54,8 +56,9 @@ router.get("/", async (req, res) => {
     }).from(invites).leftJoin(users, eq(users.id, invites.redeemedBy))
       .where(and(eq(invites.inviterId, viewer.id), stillCounts(now)))
       .orderBy(desc(invites.createdAt), desc(invites.id)),
+    standardInviteAllowance(db),
   ]);
-  const allowance = effectiveInviteAllowance(row?.allowance ?? null);
+  const allowance = effectiveInviteAllowance(row?.allowance ?? null, standard);
   res.json({
     allowance,
     used: rows.length,
@@ -80,7 +83,7 @@ router.post("/", async (req, res) => {
       .from(users).where(eq(users.id, viewer.id)).for("update");
     if (!locked || locked.bannedAt || !locked.approvedAt) throw new AuthError(403, "approval_required");
     const used = await inviteUsage(tx, viewer.id);
-    if (used >= effectiveInviteAllowance(locked.allowance)) throw new AuthError(409, "invite_limit_reached");
+    if (used >= effectiveInviteAllowance(locked.allowance, await standardInviteAllowance(tx))) throw new AuthError(409, "invite_limit_reached");
     const [invite] = await tx.insert(invites).values({
       code: randomBytes(16).toString("base64url"),
       inviterId: viewer.id,
