@@ -428,6 +428,7 @@ const winnersBody = z.strictObject({
     note: z.string().trim().max(500).refine((value) => !value.includes("\u0000")).nullable().optional(),
   })).min(1).max(30),
   badgeMaxPlace: z.number().int().min(1).max(100).nullable().optional(),
+  badgeReason: z.string().trim().max(80).refine((value) => !value.includes("\u0000")).nullable().optional(),
 });
 
 router.post("/:id/winners", async (req, res) => {
@@ -454,6 +455,7 @@ router.post("/:id/winners", async (req, res) => {
       .where(eq(events.id, event.id));
 
     const maxPlace = input.data.badgeMaxPlace ?? null;
+    const badgeReason = input.data.badgeReason || null;
     if (maxPlace !== null) {
       const winnerIds = new Set(input.data.results
         .filter((row) => row.place <= maxPlace)
@@ -464,7 +466,7 @@ router.post("/:id/winners", async (req, res) => {
           skippedBadges += 1;
           continue;
         }
-        await tx.update(users).set({ badges: [...target.badges, { id: randomUUID(), key: "event-winner" }] })
+        await tx.update(users).set({ badges: [...target.badges, { id: randomUUID(), key: "event-winner", ...(badgeReason ? { tooltip: badgeReason } : {}) }] })
           .where(eq(users.id, userId));
       }
     }

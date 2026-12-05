@@ -812,15 +812,18 @@ router.get("/badge-options", async (req, res) => {
 });
 
 const badgeKey = z.enum(badgeKeys);
+const badgeTooltip = z.string().trim().max(80).refine((value) => !value.includes("\u0000")).nullable().optional();
+const tooltipFits = (value: { key: BadgeKey; tooltip?: string | null }) => !value.tooltip || value.key === "event-winner";
 const badgeChange = z.discriminatedUnion("action", [
-  z.strictObject({ action: z.literal("add"), key: badgeKey }),
+  z.strictObject({ action: z.literal("add"), key: badgeKey, tooltip: badgeTooltip }).refine(tooltipFits),
   z.strictObject({ action: z.literal("remove"), id: z.uuid() }),
 ]);
 const bulkBadgeChange = z.strictObject({
   ids: userIds,
   action: z.enum(["add", "remove"]),
   key: badgeKey,
-});
+  tooltip: badgeTooltip,
+}).refine(tooltipFits);
 const maxProfileBadges = 10;
 
 router.patch("/users/badges", async (req, res) => {
@@ -828,6 +831,7 @@ router.patch("/users/badges", async (req, res) => {
   const input = bulkBadgeChange.safeParse(req.body);
   if (!input.success) throw new AuthError(400, "invalid_badge");
   const { action, key } = input.data;
+  const tooltip = input.data.tooltip || undefined;
   const ids = [...new Set(input.data.ids.map((id) => id.toLowerCase()))];
 
   const result = await db.transaction(async (tx) => {
@@ -848,7 +852,7 @@ router.patch("/users/badges", async (req, res) => {
           skipped++;
           continue;
         }
-        changed.push({ id: target.id, badges: [...target.badges, { id: randomUUID(), key }] });
+        changed.push({ id: target.id, badges: [...target.badges, { id: randomUUID(), key, ...(tooltip ? { tooltip } : {}) }] });
       } else if (has) {
         changed.push({ id: target.id, badges: target.badges.filter((badge) => !("key" in badge && badge.key === key)) });
       }
@@ -885,7 +889,7 @@ router.patch("/users/:id/badges", async (req, res) => {
       const key: BadgeKey = change.key;
       if (hasBadgeKey(target.badges, key)) return target.badges;
       if (target.badges.length >= maxProfileBadges) throw new AuthError(400, "badge_limit_reached");
-      const updated = [...target.badges, { id: randomUUID(), key }];
+      const updated = [...target.badges, { id: randomUUID(), key, ...(change.tooltip ? { tooltip: change.tooltip } : {}) }];
       await tx.update(users).set({ badges: updated }).where(eq(users.id, id));
       await tx.insert(moderationActivity).values({
         actorId: actor.id, actorHandle: actor.handle, targetId: id, targetHandle: target.handle,

@@ -9,6 +9,7 @@ import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import sharp from "sharp";
 import { fakeR2 } from "./helpers/fake-r2.mjs";
+import { resolveBadge } from "../src/profile-badges.ts";
 
 config({ path: new URL("../.env", import.meta.url), quiet: true });
 
@@ -256,7 +257,7 @@ test("events run through their stages with private submissions, review, voting a
 
     assert.equal((await call("/api/events/logo-contest/results")).status, 404);
     const winners = (user, body) => call(`${adminBase}/${id}/winners`, { user, method: "POST", body });
-    const placed = { results: [{ submissionId: bobEntry, place: 1, note: "Clean and bold" }, { submissionId: aliceEntry, place: 2 }], badgeMaxPlace: 1 };
+    const placed = { results: [{ submissionId: bobEntry, place: 1, note: "Clean and bold" }, { submissionId: aliceEntry, place: 2 }], badgeMaxPlace: 1, badgeReason: "Won the logo contest" };
     assert.equal((await winners(moderator, placed)).status, 403);
     assert.equal((await winners(admin, { results: [{ submissionId: randomUUID(), place: 1 }] })).status, 400);
     assert.equal((await winners(admin, { results: [{ submissionId: bobEntry, place: 1 }, { submissionId: bobEntry, place: 2 }] })).status, 400);
@@ -266,6 +267,9 @@ test("events run through their stages with private submissions, review, voting a
     const badges = async (user) => (await pool.query("SELECT badges FROM users WHERE id = $1", [user.id])).rows[0].badges.map((b) => b.key);
     assert.deepEqual(await badges(bob), ["event-winner"]);
     assert.deepEqual(await badges(alice), []);
+    const stored = (await pool.query("SELECT badges FROM users WHERE id = $1", [bob.id])).rows[0].badges;
+    assert.equal(resolveBadge(stored[0]).tooltip, "Won the logo contest");
+    assert.equal(resolveBadge({ id: "x", key: "event-winner" }).tooltip, "Won a community event");
     assert.equal((await winners(admin, placed)).status, 200);
     assert.deepEqual(await badges(bob), ["event-winner"]);
 

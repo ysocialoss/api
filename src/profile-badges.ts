@@ -28,7 +28,7 @@ export const badgeKeys = badgePresets.map((preset) => preset.key) as [BadgeKey, 
 export const isBadgeIcon = (icon: string) => badgeIconNames.has(icon);
 
 export type StoredBadge =
-  | { id: string; key: BadgeKey }
+  | { id: string; key: BadgeKey; tooltip?: string }
   | { id: string; icon: string; tooltip: string };
 
 export type ResolvedBadge = {
@@ -45,7 +45,7 @@ const presetsByKey = new Map<string, (typeof badgePresets)[number]>(badgePresets
 export function resolveBadge(badge: StoredBadge): ResolvedBadge {
   if ("key" in badge) {
     const preset = presetsByKey.get(badge.key);
-    if (preset) return { id: badge.id, icon: null, ...preset };
+    if (preset) return { id: badge.id, icon: null, ...preset, tooltip: badge.tooltip || preset.tooltip };
   }
   const custom = badge as { icon?: string; tooltip?: string };
   return {
