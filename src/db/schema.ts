@@ -272,6 +272,7 @@ export const invites = pgTable("invites", {
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   redeemedBy: uuid("redeemed_by").unique("invites_redeemed_by_unique").references(() => users.id, { onDelete: "set null" }),
   redeemedAt: timestamp("redeemed_at", { withTimezone: true }),
+  revokedAt: timestamp("revoked_at", { withTimezone: true }),
 }, (table) => [
   index("invites_inviter_idx").on(table.inviterId),
 ]);
