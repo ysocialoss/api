@@ -195,6 +195,38 @@ When you add an API error string, add it there too, in the matching range.
 | YS-7001 | `route_not_found` | No route matches the request (HTTP 404). |
 | YS-7002 | `unexpected_response` | The API response did not match what the client expected. |
 
+## 8xxx: Events
+
+| Code | Error string | Meaning |
+| --- | --- | --- |
+| YS-8001 | `event_not_found` | The event does not exist or is not public. |
+| YS-8002 | `event_closed` | The event is archived and no longer accepts changes. |
+| YS-8003 | `event_slug_taken` | An event already uses this address. |
+| YS-8004 | `invalid_event` | The event details failed validation. |
+| YS-8005 | `invalid_event_stages` | The stage schedule is not valid, for example overlapping or ending before it starts. |
+| YS-8006 | `event_needs_stages` | An event needs at least one stage before it can be published. |
+| YS-8007 | `event_fields_locked` | Entries already exist, so existing form fields cannot be removed or changed to another type. |
+| YS-8008 | `invalid_event_asset` | The cover image does not belong to this event. |
+| YS-8009 | `event_not_deletable` | Only draft events without entries can be deleted. |
+| YS-8010 | `gallery_not_open` | The entries are not public at this stage of the event. |
+| YS-8011 | `submissions_closed` | The event is not accepting entries right now. |
+| YS-8012 | `voting_closed` | The event is not open for voting right now. |
+| YS-8013 | `submission_limit_reached` | The per-person entry limit for this event was reached. |
+| YS-8014 | `submission_not_found` | The entry does not exist or does not belong to the caller. |
+| YS-8015 | `submission_withdrawn` | The entry was withdrawn and cannot be changed. |
+| YS-8016 | `submission_locked` | The entry can no longer be withdrawn because voting has started. |
+| YS-8017 | `invalid_event_submission` | The entry does not match the event's form. |
+| YS-8018 | `invalid_event_image` | An image in the entry was not uploaded by the caller for this event. |
+| YS-8019 | `event_image_not_found` | The event image does not exist or is not visible to the caller. |
+| YS-8020 | `event_image_limit` | Too many uploaded images are waiting to be used in an entry. |
+| YS-8021 | `vote_limit_reached` | The caller has used all their votes in this event. |
+| YS-8022 | `own_submission` | Entries cannot be voted for by their author. |
+| YS-8023 | `account_too_new` | The account is too new to take part in this event. |
+| YS-8024 | `results_not_published` | The results have not been published yet. |
+| YS-8025 | `invalid_review` | The review decision is not valid. |
+| YS-8026 | `feedback_required` | Rejecting an entry needs a reason that is shown to its author. |
+| YS-8027 | `invalid_results` | The list of winners is not valid. |
+
 ## 9xxx: Unlisted errors
 
 An error string that is not in `traceCodes` gets a code from 9000 to 9999. The
