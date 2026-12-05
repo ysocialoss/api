@@ -666,6 +666,13 @@
       "when": 1795973800000,
       "tag": "0094_invite_revocation",
       "breakpoints": true
+    },
+    {
+      "idx": 100,
+      "version": "7",
+      "when": 1795974400000,
+      "tag": "0100_events",
+      "breakpoints": true
     }
   ]
 }
