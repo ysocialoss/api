@@ -4,7 +4,7 @@ import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "./db/index.ts";
 import { mediaDeletions, posts, users } from "./db/schema.ts";
-import { cookie, requireSessionUser, requireUser } from "./auth/request.ts";
+import { sessionToken, requireSessionUser, requireUser } from "./auth/request.ts";
 import { readSession } from "./auth/session.ts";
 import { AuthError } from "./auth/provider.ts";
 import { getAvatar, requireAvatarStorage } from "./storage/r2.ts";
@@ -136,7 +136,7 @@ router.get("/:file", async (req, res) => {
   if (!post) throw new AuthError(404, "voice_not_found");
   res.set("Cache-Control", "private, no-store");
   if (post.bannedAt || post.hiddenAt) {
-    const session = await readSession(cookie(req, "session"));
+    const session = await readSession(sessionToken(req, { allowBearer: false }));
     const viewer = session.kind === "authenticated" ? session.user : null;
     if (!viewer?.approvedAt || viewer.bannedAt || (viewer.role !== "admin" && viewer.role !== "moderator"))
       throw new AuthError(404, "voice_not_found");
