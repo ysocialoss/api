@@ -4,19 +4,7 @@ import { requireOrigin } from "./auth/request.ts";
 import { AuthError } from "./auth/provider.ts";
 import { db } from "./db/index.ts";
 import { contactMessages } from "./db/schema.ts";
-
-const windowMs = 10 * 60_000;
-const limit = 3;
-const recentByIp = new Map<string, number[]>();
-
-function rateLimit(key: string) {
-  const now = Date.now();
-  const recent = (recentByIp.get(key) ?? []).filter((at) => now - at < windowMs);
-  if (recent.length >= limit) throw new AuthError(429, "contact_rate_limited");
-  recent.push(now);
-  recentByIp.set(key, recent);
-  if (recentByIp.size > 10_000) recentByIp.clear();
-}
+import { limitIp } from "./rate-limits.ts";
 
 const plain = (max: number) => z.string().max(max).refine((value) => !value.includes("\u0000"));
 const input = z.strictObject({
@@ -36,7 +24,7 @@ router.post("/", async (req, res) => {
     res.status(204).end();
     return;
   }
-  rateLimit(req.ip ?? "unknown");
+  await limitIp("contact", req);
   await db.insert(contactMessages).values({
     name: parsed.data.name || null,
     email: parsed.data.email || null,

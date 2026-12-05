@@ -1,3 +1,4 @@
+import { limitUser } from "./rate-limits.ts";
 import {
   replaceProfileMedia,
 } from "./storage/media-lifecycle.ts";
@@ -6,7 +7,7 @@ import { searchGifs, selectedGifUrl } from "./storage/klipy.ts";
 import { Router } from "express";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
-import { requireUser } from "./auth/request.ts";
+import { requireProfileOwner } from "./auth/request.ts";
 import { AuthError } from "./auth/provider.ts";
 import { db } from "./db/index.ts";
 import { users } from "./db/schema.ts";
@@ -19,7 +20,8 @@ router.use((_req, res, next) => {
   next();
 });
 router.post("/gifs/search", async (req, res) => {
-  const viewer = await requireUser(req);
+  const viewer = await requireProfileOwner(req);
+  await limitUser("search", viewer.id);
   const input = z
     .object({
       query: z.string().trim().max(100).default(""),
@@ -30,7 +32,7 @@ router.post("/gifs/search", async (req, res) => {
   res.json(await searchGifs(input.data.query, input.data.page, viewer.id));
 });
 router.post("/gifs", async (req, res) => {
-  const viewer = await requireUser(req);
+  const viewer = await requireProfileOwner(req);
   const input = z
     .object({
       token: z.string().max(4096),
@@ -48,13 +50,14 @@ router.post("/gifs", async (req, res) => {
   res.json({ bannerUrl: url });
 });
 router.put("/me", async (req, res) => {
-  const viewer = await requireUser(req);
+  const viewer = await requireProfileOwner(req);
+  await limitUser("upload", viewer.id);
   const media = await stageBannerUpload(req, res, viewer.id);
   await replaceProfileMedia(viewer.id, media);
   res.json({ bannerUrl: `/api/${media.key}` });
 });
 router.delete("/me", async (req, res) => {
-  const viewer = await requireUser(req);
+  const viewer = await requireProfileOwner(req);
   await replaceProfileMedia(viewer.id, {
     kind: "banner",
     key: null,

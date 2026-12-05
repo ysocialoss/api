@@ -7,11 +7,12 @@ import { join } from "node:path";
 import { AuthError } from "../auth/provider.ts";
 
 export const voiceMinSeconds = 2;
-export const voiceMaxSeconds = 120;
-export const voiceUploadLimit = 8 * 1024 * 1024;
+export const voiceMaxSeconds = 10 * 60;
+export const voiceUploadLimit = 20 * 1024 * 1024;
+const probeRate = 8000;
 const run = promisify(execFile);
 
-function waveformPeaks(pcm: Buffer) {
+export function waveformPeaks(pcm: Buffer) {
   const count = 48;
   const sampleCount = pcm.length / 2;
   const levels = Array.from({ length: count }, (_, index) => {
@@ -59,19 +60,19 @@ export async function normalizeVoice(input: Buffer) {
         "0:a:0",
         "-vn",
         "-t",
-        "121",
+        String(voiceMaxSeconds + 1),
         "-ac",
         "1",
         "-ar",
-        "48000",
+        String(probeRate),
         "-f",
         "s16le",
         pcm,
       ],
-      { timeout: 30000, maxBuffer: 65536 },
+      { timeout: 180000, maxBuffer: 65536 },
     );
     const samples = await readFile(pcm);
-    const duration = samples.length / (48000 * 2);
+    const duration = samples.length / (probeRate * 2);
     if (duration < voiceMinSeconds) throw new AuthError(400, "voice_too_short");
     if (duration > voiceMaxSeconds) throw new AuthError(400, "voice_too_long");
     await run(
@@ -80,16 +81,21 @@ export async function normalizeVoice(input: Buffer) {
         "-nostdin",
         "-v",
         "error",
+        "-protocol_whitelist",
+        "file,pipe",
+        "-format_whitelist",
+        "matroska,webm,ogg,mov,mp4,m4a,3gp,3g2,mj2,wav",
         "-threads",
         "1",
-        "-f",
-        "s16le",
-        "-ar",
-        "48000",
-        "-ac",
-        "1",
         "-i",
-        pcm,
+        source,
+        "-map",
+        "0:a:0",
+        "-vn",
+        "-sn",
+        "-dn",
+        "-t",
+        String(voiceMaxSeconds),
         "-af",
         "highpass=f=80,loudnorm=I=-16:TP=-1.5:LRA=11",
         "-ar",
@@ -106,7 +112,7 @@ export async function normalizeVoice(input: Buffer) {
         "+faststart",
         output,
       ],
-      { timeout: 30000, maxBuffer: 65536 },
+      { timeout: 180000, maxBuffer: 65536 },
     );
     return {
       body: await readFile(output),

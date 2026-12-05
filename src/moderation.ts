@@ -1,3 +1,4 @@
+import { limitUser } from "./rate-limits.ts";
 import { Router } from "express";
 import { and, desc, eq, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -148,6 +149,7 @@ const appealInput = z.strictObject({ text: text(10, 2000) });
 router.post("/decisions/:id/appeal", async (req, res) => {
   requireOrigin(req);
   const user = await requireSessionUser(req);
+  await limitUser("appeal", user.id);
   const id = z.uuid().safeParse(req.params.id);
   if (!id.success) throw new AuthError(404, "decision_not_found");
   const input = appealInput.safeParse(req.body);

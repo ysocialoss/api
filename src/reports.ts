@@ -1,3 +1,4 @@
+import { voiceChatAllowedSql } from "./post-data.ts";
 import { Router } from "express";
 import { and, count, eq, gte, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -11,6 +12,7 @@ import { avatarUrlSelection, publicProfileSelection } from "./user-data.ts";
 import { legalCategories } from "./legal.ts";
 import { hash, random } from "./auth/secrets.ts";
 import { env } from "./config.ts";
+import { limitIp } from "./rate-limits.ts";
 
 export const reportReasons = [
   "spam", "harassment", "hate", "violence", "sexual", "self_harm", "misinformation", "impersonation", "ai_generated", "illegal", "other",
@@ -56,7 +58,7 @@ async function postTarget(viewerId: string, id: string): Promise<Target> {
     pollTitle: sql<string | null>`${posts.poll}->>'title'`,
     createdAt: posts.createdAt,
   }).from(posts).innerJoin(users, eq(users.id, posts.authorId))
-    .where(and(eq(posts.id, id), isNull(users.bannedAt), isNull(posts.hiddenAt)));
+    .where(and(eq(posts.id, id), isNull(users.bannedAt), isNull(posts.hiddenAt), voiceChatAllowedSql(viewerId || null)));
   if (!post) throw new AuthError(404, "post_not_found");
   if (post.authorId === viewerId) throw new AuthError(409, "own_content");
   return {
@@ -183,17 +185,6 @@ router.post("/", async (req, res) => {
   res.status(created ? 201 : 200).json({ status: created ? "reported" : "already_reported", reference: created?.id ?? null });
 });
 
-const publicWindow = new Map<string, number[]>();
-const publicLimit = 5;
-function publicRateLimit(key: string) {
-  const now = Date.now();
-  const recent = (publicWindow.get(key) ?? []).filter((at) => now - at < windowMs);
-  if (recent.length >= publicLimit) throw new AuthError(429, "report_rate_limited");
-  recent.push(now);
-  publicWindow.set(key, recent);
-  if (publicWindow.size > 10_000) publicWindow.clear();
-}
-
 const csamCategory = "child_sexual_abuse";
 const publicInput = z.strictObject({
   url: plain(500).trim(),
@@ -230,7 +221,7 @@ router.post("/public", async (req, res) => {
   const notice = input.data;
   const anonymousAllowed = notice.reason === "illegal" && notice.legalGround === csamCategory;
   if (!anonymousAllowed && (!notice.name || !notice.email)) throw new AuthError(400, "notifier_contact_required");
-  publicRateLimit(req.ip ?? "unknown");
+  await limitIp("public_report", req);
   const { type, target } = await resolvePublicTarget(notice.url);
   const token = random();
   const [created] = await db.insert(reports).values({

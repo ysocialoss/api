@@ -3,13 +3,20 @@ import { z } from "zod";
 import { env } from "../config.ts";
 import { AuthError } from "../auth/provider.ts";
 
+// A post's `voice` is either a recorded voice message (AAC, .m4a) or an uploaded
+// audio file (kind "audio": MP3/WAV/FLAC/M4A re-encoded to Opus in Ogg, .ogg).
 export const voiceSchema = z.object({
-  key: z.string().regex(/^voices\/[a-f0-9-]{36}\.m4a$/),
+  key: z.string().regex(/^voices\/[a-f0-9-]{36}\.(m4a|ogg)$/),
   url: z.string(),
-  durationMs: z.number().int().min(2000).max(120000),
+  durationMs: z.number().int().min(1000).max(600000),
   bytes: z.number().int().positive(),
   waveform: z.array(z.number().int().min(0).max(100)).length(48).optional(),
-});
+  kind: z.enum(["voice", "audio"]).optional(),
+  name: z.string().max(120).optional(),
+  bitrate: z.number().int().positive().max(320).optional(),
+}).refine((voice) => voice.kind === "audio"
+  ? voice.key.endsWith(".ogg")
+  : voice.key.endsWith(".m4a") && voice.durationMs >= 2000);
 export type Voice = z.infer<typeof voiceSchema>;
 export const voiceDraftLifetimeMs = 30 * 60 * 1000;
 const selectionSchema = z.object({

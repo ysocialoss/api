@@ -20,6 +20,8 @@ test("post and reply flows", async (t) => {
     Object.assign(process.env, {
       DATABASE_URL: url.href,
       NODE_ENV: "test",
+      // These flows post far more often than a person would; tests/rate-limits.test.mjs covers the limits.
+      RATE_LIMITS_ENABLED: "false",
       KLIPY_API_KEY: "reply-tests-key",
       R2_ACCOUNT_ID: "a".repeat(32),
       R2_BUCKET: "reply-tests",

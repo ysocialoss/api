@@ -1,3 +1,4 @@
+import { limitUser } from "./rate-limits.ts";
 import { randomInt, randomUUID } from "node:crypto";
 import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, lt, lte, or, sql } from "drizzle-orm";
 import express, { Router, type Request } from "express";
@@ -486,6 +487,7 @@ async function publishRoster(tx: Transaction, conversationId: string, userIds: I
 
 router.post("/conversations", async (req, res) => {
   const viewer = await requireUser(req);
+  await limitUser("dm_conversation", viewer.id);
   if (req.body && typeof req.body === "object" && "handles" in req.body) {
     const { handles, name, deviceId } = parseInput(z.strictObject({
       handles: z.array(handleInput).min(1).max(groupLimit - 1),
@@ -618,6 +620,7 @@ async function leaveGroup(tx: Transaction, conversation: Loaded, userId: string,
 
 router.post("/conversations/:id/invite", async (req, res) => {
   const viewer = await requireUser(req);
+  await limitUser("dm_conversation", viewer.id);
   const id = parseInput(identifier, req.params.id);
   const { deviceId, response } = parseInput(z.strictObject({
     deviceId: identifier, response: z.enum(["accepted", "declined"]),
@@ -1001,6 +1004,7 @@ async function requireCanPost(tx: Transaction, conversation: Loaded, viewerId: s
 
 router.post("/conversations/:id/messages", async (req, res) => {
   const viewer = await requireUser(req);
+  await limitUser("dm_message", viewer.id);
   const id = parseInput(identifier, req.params.id);
   const input = parseInput(messageInput, req.body);
   await readConversation(viewer.id, id);
@@ -1061,6 +1065,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
 
 router.put("/conversations/:id/messages/:messageId", async (req, res) => {
   const viewer = await requireUser(req);
+  await limitUser("dm_message", viewer.id);
   const { id, messageId } = parseInput(messageParams, req.params);
   const input = parseInput(messageInput, req.body);
   if (input.id !== messageId) throw new AuthError(400, "invalid_dm_request");
@@ -1087,6 +1092,7 @@ router.put("/conversations/:id/messages/:messageId", async (req, res) => {
 
 router.delete("/conversations/:id/messages/:messageId", async (req, res) => {
   const viewer = await requireUser(req);
+  await limitUser("dm_message", viewer.id);
   const { id, messageId } = parseInput(messageParams, req.params);
   const conversation = await readConversation(viewer.id, id);
   const ids = conversation.ids;
@@ -1111,6 +1117,7 @@ async function readInteraction(tx: Transaction, conversation: Loaded, viewerId: 
 
 router.put("/conversations/:id/messages/:messageId/reaction", async (req, res) => {
   const viewer = await requireUser(req);
+  await limitUser("reaction", viewer.id);
   const { id, messageId } = parseInput(messageParams, req.params);
   const { emoji } = parseInput(z.strictObject({ emoji: z.string().max(64).nullable() }), req.body);
   if (emoji !== null && !validReaction(emoji)) throw new AuthError(400, "invalid_dm_reaction");
@@ -1130,6 +1137,7 @@ router.put("/conversations/:id/messages/:messageId/reaction", async (req, res) =
 
 router.put("/conversations/:id/messages/:messageId/vote", async (req, res) => {
   const viewer = await requireUser(req);
+  await limitUser("reaction", viewer.id);
   const { id, messageId } = parseInput(messageParams, req.params);
   const { option } = parseInput(z.strictObject({ option: z.number().int().min(0).max(9).nullable() }), req.body);
   const conversation = await readConversation(viewer.id, id);
@@ -1191,6 +1199,7 @@ const linkable = () => new Date(Date.now() - 50 * 60_000);
 
 router.post("/conversations/:id/attachments", express.raw({ type: "application/octet-stream", limit: attachmentLimit }), async (req, res) => {
   const viewer = await requireUser(req);
+  await limitUser("upload", viewer.id);
   const id = parseInput(identifier, req.params.id);
   const attachmentId = parseInput(identifier, req.get("x-dm-attachment-id"));
   await requireDeviceAccess(req, viewer.id, parseInput(identifier, req.query.device), attachmentId);

@@ -1,3 +1,4 @@
+import { limitUser } from "./rate-limits.ts";
 import express, { type Response } from "express";
 import { randomUUID } from "node:crypto";
 import { and, count, eq, gt, isNull, lte } from "drizzle-orm";
@@ -124,6 +125,7 @@ export async function processPostImage<T>(
 
 router.post("/", async (req, res, next) => {
   res.locals.uploaderId = (await requireUser(req)).id;
+  await limitUser("upload", res.locals.uploaderId);
   next();
 }, postImageUploadBody, async (req, res) => {
   const uploaderId: string = res.locals.uploaderId;

@@ -631,6 +631,34 @@
       "when": 1795800800000,
       "tag": "0089_dm_device_recovery",
       "breakpoints": true
+    },
+    {
+      "idx": 96,
+      "version": "7",
+      "when": 1795974000000,
+      "tag": "0096_voice_chats",
+      "breakpoints": true
+    },
+    {
+      "idx": 97,
+      "version": "7",
+      "when": 1795974100000,
+      "tag": "0097_voice_chat_moderation",
+      "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1795974200000,
+      "tag": "0098_audio_uploads",
+      "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1795974300000,
+      "tag": "0099_rate_limits",
+      "breakpoints": true
     }
   ]
 }

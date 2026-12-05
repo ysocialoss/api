@@ -39,6 +39,7 @@ export const notificationKind = pgEnum("notification_kind", [
   "dm_message",
   "friends_repost",
   "friend",
+  "voice_chat_invite",
 ]);
 export const moderationActivity = pgTable("moderation_activity", {
   id: uuid().defaultRandom().primaryKey(),
@@ -462,6 +463,76 @@ export const posts = pgTable(
   ],
 );
 
+export type VoiceChatAudience = "people" | "friends" | "public";
+
+// A live voice chat is a post. Its LiveKit room is named after the post id.
+export const voiceChats = pgTable(
+  "voice_chats",
+  {
+    postId: uuid("post_id")
+      .primaryKey()
+      .references(() => posts.id, { onDelete: "cascade" }),
+    hostId: uuid("host_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    // people: host + invitees, friends: host + mutual follows, public: everyone signed in.
+    audience: text().$type<VoiceChatAudience>().notNull(),
+    participantCount: integer("participant_count").notNull().default(0),
+    // People the host removed. They cannot get a new token for this chat.
+    removedIds: uuid("removed_ids").array().notNull().default(sql`'{}'::uuid[]`),
+    // People the host muted. They can listen but not speak, even after rejoining.
+    mutedIds: uuid("muted_ids").array().notNull().default(sql`'{}'::uuid[]`),
+    startedAt: timestamp("started_at", { withTimezone: true, precision: 3 }).notNull().defaultNow(),
+    // Set while nobody is in the room, so the sweeper can end abandoned chats.
+    emptySince: timestamp("empty_since", { withTimezone: true, precision: 3 }).defaultNow(),
+    endedAt: timestamp("ended_at", { withTimezone: true, precision: 3 }),
+  },
+  (table) => [
+    uniqueIndex("voice_chats_host_live_idx").on(table.hostId).where(sql`${table.endedAt} is null`),
+    index("voice_chats_empty_idx").on(table.emptySince).where(sql`${table.endedAt} is null`),
+    check("voice_chats_audience_check", sql`${table.audience} in ('people', 'friends', 'public')`),
+    check("voice_chats_count_check", sql`${table.participantCount} >= 0`),
+  ],
+);
+
+export const voiceChatInvitees = pgTable(
+  "voice_chat_invitees",
+  {
+    postId: uuid("post_id")
+      .notNull()
+      .references(() => voiceChats.postId, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+  },
+  (table) => [
+    primaryKey({ columns: [table.postId, table.userId] }),
+    index("voice_chat_invitees_user_idx").on(table.userId),
+  ],
+);
+
+// Participants voting to remove someone from a voice chat. Only votes from people
+// still in the room count, so leaving takes a vote back.
+export const voiceChatKickVotes = pgTable(
+  "voice_chat_kick_votes",
+  {
+    postId: uuid("post_id")
+      .notNull()
+      .references(() => voiceChats.postId, { onDelete: "cascade" }),
+    targetId: uuid("target_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    voterId: uuid("voter_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true, precision: 3 }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.postId, table.targetId, table.voterId] }),
+    check("voice_chat_kick_votes_not_self", sql`${table.targetId} <> ${table.voterId}`),
+  ],
+);
+
 export type DraftGif = KlipyGif & { previewUrl: string; width?: number; height?: number };
 export type DraftPoll = { title: string; options: string[]; anonymous: boolean };
 
@@ -682,6 +753,9 @@ export const voiceJobs = pgTable(
     id: uuid().notNull(),
     userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
     input: bytea(),
+    // "voice" is a recorded voice message; "audio" is an uploaded MP3, WAV or FLAC file.
+    kind: text().$type<"voice" | "audio">().notNull().default("voice"),
+    name: text(),
     voice: jsonb().$type<Voice>(),
     error: text(),
     lease: uuid(),
@@ -695,6 +769,7 @@ export const voiceJobs = pgTable(
     index("voice_jobs_due_idx").on(table.nextAttemptAt).where(sql`${table.input} IS NOT NULL`),
     index("voice_jobs_expiry_idx").on(table.expiresAt),
     check("voice_jobs_one_state", sql`num_nonnulls(${table.input}, ${table.voice}, ${table.error}) = 1`),
+    check("voice_jobs_kind_check", sql`${table.kind} in ('voice', 'audio')`),
   ],
 );
 
@@ -1105,3 +1180,10 @@ export const contactMessages = pgTable("contact_messages", {
   index("contact_messages_queue_idx").on(table.handledAt, table.createdAt),
   check("contact_messages_text_check", sql`char_length(${table.message}) between 10 and 2000 and char_length(${table.name}) <= 100 and char_length(${table.email}) <= 254`),
 ]);
+
+// Created UNLOGGED in drizzle/0099_rate_limits.sql. See src/rate-limits.ts.
+export const rateLimits = pgTable("rate_limits", {
+  key: text().primaryKey(),
+  windowStart: timestamp("window_start", { withTimezone: true, precision: 3 }).notNull(),
+  hits: integer().notNull(),
+});

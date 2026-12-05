@@ -181,6 +181,36 @@ export function friendLikeSelection(viewerId: string | null) {
           )`,
   };
 }
+export type PostVoiceChat = {
+  audience: "people" | "friends" | "public";
+  hostId: string;
+  participantCount: number;
+  startedAt: string;
+  endedAt: string | null;
+};
+// Whether the viewer may see (and join) the voice chat on `postId`, if it has one.
+// Restricted chats are visible only to the host, invitees ("people") or the host's
+// mutual follows ("friends"). Posts without a voice chat always pass.
+export function voiceChatAllowedSql(viewerId: string | null, postId: ReturnType<typeof sql> = sql`${posts.id}`) {
+  const allowed = viewerId === null
+    ? sql`false`
+    : sql`(vc_gate.host_id = ${viewerId}
+        or exists (select 1 from voice_chat_invitees vci where vci.post_id = vc_gate.post_id and vci.user_id = ${viewerId})
+        or (vc_gate.audience = 'friends' and ${mutualFollowSql(viewerId, sql`vc_gate.host_id`)}))`;
+  return sql<boolean>`not exists (
+    select 1 from voice_chats vc_gate
+    where vc_gate.post_id = ${postId} and vc_gate.audience <> 'public' and not ${allowed}
+  )`;
+}
+// Restricted voice chats stay out of replies, quotes and reposts, so their existence
+// never shows up outside their audience.
+export const restrictedVoiceChatSql = (postId: ReturnType<typeof sql> = sql`${posts.id}`) =>
+  sql<boolean>`exists (select 1 from voice_chats vc_r where vc_r.post_id = ${postId} and vc_r.audience <> 'public')`;
+export const voiceChatSelection = sql<PostVoiceChat | null>`(
+  select jsonb_build_object('audience', vc.audience, 'hostId', vc.host_id,
+    'participantCount', vc.participant_count, 'startedAt', vc.started_at, 'endedAt', vc.ended_at)
+  from voice_chats vc where vc.post_id = ${posts.id}
+)`;
 export const postSelection = (viewerId: string | null) => ({
   ...reactionSelection(viewerId),
   ...saveSelection(viewerId),
@@ -190,6 +220,7 @@ export const postSelection = (viewerId: string | null) => ({
   ...quoteSelection,
   ...postFields,
   poll: pollSelection(viewerId),
+  voiceChat: voiceChatSelection,
   mentions: sql<{ id: string; handle: string; username: string }[]>`(
     select coalesce(json_agg(json_build_object('id', u.id, 'handle', u.handle, 'username', m.handle)), '[]'::json)
     from post_mentions m join users u on u.id = m.user_id where m.post_id = ${posts.id}

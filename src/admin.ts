@@ -96,6 +96,8 @@ const postFields = {
   gif: posts.gif,
   imageIds: posts.imageIds,
   voiceUrl: sql<string | null>`${posts.voice}->>'url'`,
+  voiceKind: sql<"voice" | "audio" | null>`case when ${posts.voice} is null then null else coalesce(${posts.voice}->>'kind', 'voice') end`,
+  voiceName: sql<string | null>`${posts.voice}->>'name'`,
   hasPoll: sql<boolean>`${posts.poll} is not null`,
   hiddenAt: posts.hiddenAt,
   kind: sql<"Post" | "Reply">`case when ${posts.parentId} is null then 'Post' else 'Reply' end`,

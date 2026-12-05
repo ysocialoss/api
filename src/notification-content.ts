@@ -11,6 +11,7 @@ const descriptions = {
   follow: () => "followed you",
   friend: () => "is now your friend",
   mention: () => "mentioned you in a post",
+  voice_chat_invite: () => "invited you to a voice chat",
 };
 
 export function notificationPreview(content: string, hasGif = false, hasVoice = false) {
