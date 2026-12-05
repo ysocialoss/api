@@ -1181,7 +1181,7 @@ export const contactMessages = pgTable("contact_messages", {
   check("contact_messages_text_check", sql`char_length(${table.message}) between 10 and 2000 and char_length(${table.name}) <= 100 and char_length(${table.email}) <= 254`),
 ]);
 
-// Created UNLOGGED in drizzle/0093_rate_limits.sql. See src/rate-limits.ts.
+// Created UNLOGGED in drizzle/0099_rate_limits.sql. See src/rate-limits.ts.
 export const rateLimits = pgTable("rate_limits", {
   key: text().primaryKey(),
   windowStart: timestamp("window_start", { withTimezone: true, precision: 3 }).notNull(),
