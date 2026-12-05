@@ -11,6 +11,8 @@ const blank = <T extends z.ZodType>(schema: T) =>
 export const env = z
   .object({
     KLIPY_API_KEY: z.string().optional(),
+    TRANSLATE_URL: blank(z.url({ protocol: /^https?$/ })),
+    TRANSLATE_API_KEY: blank(z.string()),
     NSFW_CHECK_URL: z.url({ protocol: /^https?$/ }).optional(),
     R2: z.preprocess(() => process.env, r2ConfigSchema),
     PUSH: z.preprocess(() => process.env, pushConfigSchema),
@@ -40,12 +42,14 @@ export const env = z
         const url = new URL(uri);
         return !["javascript:", "data:", "file:"].includes(url.protocol) && !url.search && !url.hash;
       }, { message: "APP_REDIRECT_URIS entries must be app URLs without query or fragment" }))),
+    INVITES_PER_USER: z.coerce.number().int().min(0).max(1000).default(3),
     CNS_CLIENT_ID: z.string().min(1).default("ysocial"),
     CNS_DISCOVERY_URL: z
       .url()
       .default("https://api.cns.ad/.well-known/openid-configuration"),
     CNS_LOGIN_URL: z.url().default("https://accounts.cns.ad/login"),
     CNS_API_ORIGIN: z.url().default("https://api.cns.ad"),
+    CNS_WEBHOOK_SECRET: blank(z.string().min(1)),
     GITHUB_CLIENT_ID: z.string().optional(),
     GITHUB_CLIENT_SECRET: z.string().optional(),
     GITHUB_PUBLIC_READ_TOKEN: z.string().optional(),

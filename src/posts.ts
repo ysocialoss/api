@@ -27,6 +27,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
+import { translateInput, translateText, translationEnabled } from "./translate.ts";
 import { isDeepStrictEqual } from "node:util";
 import { db } from "./db/index.ts";
 import {
@@ -187,7 +188,7 @@ async function createPost({
           .where(claimable).orderBy(postImages.id).for("update");
         if (images.length !== input.attachmentIds.length)
           throw new AuthError(400, "invalid_post_image_selection");
-        await tx.update(postImages).set({ postId: saved.id })
+        await tx.update(postImages).set({ postId: saved.id, draftId: null })
           .where(inArray(postImages.id, images.map(({ id }) => id)));
       }
       if (voice) await tx.delete(mediaDeletions).where(eq(mediaDeletions.key, voice.key));
@@ -524,6 +525,15 @@ async function postContent(id: string) {
   if (!post) throw new AuthError(404, "post_not_found");
   return post.content;
 }
+router.post("/:id/translate", async (req, res) => {
+  const viewer = await requireApprovedUser(req);
+  const input = translateInput.safeParse(req.body);
+  if (!input.success) throw new AuthError(400, "invalid_translation");
+  if (!translationEnabled()) throw new AuthError(503, "translate_unavailable");
+  const content = await postContent(req.params.id);
+  res.set("Cache-Control", "no-store");
+  res.json(await translateText(content, input.data.target, viewer.id));
+});
 router.get("/:id/link-previews", async (req, res) => {
   const offset = req.query.offset ?? "0";
   if (typeof offset !== "string" || !/^\d{1,4}$/.test(offset))

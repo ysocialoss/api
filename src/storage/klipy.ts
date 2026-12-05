@@ -51,6 +51,12 @@ function key() {
 function signature(payload: string) {
   return createHmac("sha256", key()).update(payload).digest("base64url");
 }
+export function signGifSelection(gif: KlipyGif, userId: string) {
+  const payload = Buffer.from(
+    JSON.stringify({ url: gif.url, title: gif.title, userId, expires: Date.now() + 30 * 60000 }),
+  ).toString("base64url");
+  return `${payload}.${signature(payload)}`;
+}
 export async function searchGifs(query: string, page: number, userId: string) {
   const apiKey = key();
   const url = new URL(

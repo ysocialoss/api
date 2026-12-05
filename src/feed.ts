@@ -25,7 +25,13 @@ router.post("/events", async (req, res) => {
 router.get("/following", async (req, res) => {
   const user = await requireApprovedUser(req);
   const cursor = readCursor(req.query.cursor);
-  const feed = await followingFeed(user.id, cursor && { createdAt: cursor.createdAt, id: cursor.id }, 20);
+  const anchor = z.uuid().safeParse(req.query.anchor);
+  const feed = await followingFeed(
+    user.id,
+    cursor && { createdAt: cursor.createdAt, id: cursor.id },
+    20,
+    anchor.success ? anchor.data.toLowerCase() : undefined,
+  );
   res.json({ ...feed, serverNow: new Date().toISOString() });
 });
 

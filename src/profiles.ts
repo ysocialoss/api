@@ -24,7 +24,7 @@ import { banDetailsSelection, githubProfileSelection, postCountSelection, profil
 import { recordNotification } from "./notification-events.ts";
 import { readFeedContext, recordFeedEvent } from "./ranking/events.ts";
 import { blockState, notBlockedSql, requireNotBlocked } from "./blocks.ts";
-import { badgeIconDirectory, isBadgeIcon } from "./profile-badges.ts";
+import { badgeIconDirectory, isBadgeIcon, resolveBadges } from "./profile-badges.ts";
 import { displayNameSchema } from "./display-name.ts";
 import { hasTooManyBlankLines } from "./blank-lines.ts";
 import { generalPronounRecommendations, pronounRecommendations, pronounsLimit, pronounsSchema } from "./pronouns.ts";
@@ -137,11 +137,13 @@ router.get("/:handle/availability", async (req, res) => {
 router.get("/:handle/card", async (req, res) => {
   const handle = handleSchema.safeParse(req.params.handle.toLowerCase());
   if (!handle.success) throw new AuthError(404, "profile_not_found");
-  const [profile] = await db
+  const [row] = await db
     .select({
       ...userSelection,
       bio: users.bio,
       pronouns: users.pronouns,
+      badges: users.badges,
+      github: sql<{ contributionCount: number | null } | null>`case when ${githubConnections.userId} is null then null else json_build_object('contributionCount', ${githubConnections.contributionCount}) end`,
       bannerCrop: users.bannerCrop,
       bannerUrl: sql<
         string | null
@@ -153,8 +155,10 @@ router.get("/:handle/card", async (req, res) => {
       postCount: postCountSelection,
     })
     .from(users)
+    .leftJoin(githubConnections, and(eq(githubConnections.userId, users.id), eq(githubConnections.displayOnProfile, true)))
     .where(eq(users.handle, handle.data));
-  if (!profile) throw new AuthError(404, "profile_not_found");
+  if (!row) throw new AuthError(404, "profile_not_found");
+  const profile = { ...row, badges: resolveBadges(row.badges) };
   const viewerId = await readViewerId(req);
   const relationships = viewerId
     ? await db
@@ -341,12 +345,11 @@ router.get("/:handle", async (req, res) => {
   if (!handleSchema.safeParse(req.params.handle).success) {
     throw new AuthError(404, "profile_not_found");
   }
-  const [profile] = await db
+  const [row] = await db
     .select({
       ...userSelection,
       ...publicProfileSelection,
       postCount: postCountSelection,
-      isOg: sql<boolean>`${users.role} = 'og'`,
       badges: users.badges,
       cosmetics: profileCosmeticsSelection,
       github: githubProfileSelection,
@@ -356,7 +359,8 @@ router.get("/:handle", async (req, res) => {
     .from(users)
     .leftJoin(githubConnections, and(eq(githubConnections.userId, users.id), eq(githubConnections.displayOnProfile, true)))
     .where(eq(users.id, db.select({ id: userHandles.userId }).from(userHandles).where(eq(userHandles.handle, req.params.handle))));
-  if (!profile) throw new AuthError(404, "profile_not_found");
+  if (!row) throw new AuthError(404, "profile_not_found");
+  const profile = { ...row, badges: resolveBadges(row.badges) };
   if (profile.banReason) {
     res.json({
       profile, isFollowing: false, isFollowedBy: false,

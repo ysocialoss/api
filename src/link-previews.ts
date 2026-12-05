@@ -256,6 +256,20 @@ export async function iconForSite(source: URL) {
   }
 }
 
+export async function renderPreviewImage(body: Buffer, direct: unknown) {
+  const image = sharp(body, {
+    limitInputPixels: 12_000_000,
+    failOn: "error",
+  });
+  const { format } = await image.metadata();
+  if (!format || !rasterFormats.has(format)) return;
+  const oriented = image.rotate();
+  const resized = direct
+    ? oriented.resize(1200, 1200, { fit: "inside", withoutEnlargement: true })
+    : oriented.resize(1200, 630, { fit: "cover" });
+  return await resized.webp({ quality: 80 }).toBuffer();
+}
+
 export async function previewImageForPost(content: string, key: string) {
   const source = websiteLinks(content)[0];
   if (!source || assetKey(source) !== key) return;
@@ -270,22 +284,7 @@ export async function previewImageForPost(content: string, key: string) {
       sameHost: Boolean(direct),
     });
     if (!result) return;
-    return await runImageWork(async () => {
-      const image = sharp(result.body, {
-        limitInputPixels: 12_000_000,
-        failOn: "error",
-      });
-      const { format } = await image.metadata();
-      if (!format || !rasterFormats.has(format)) return;
-      return await image
-        .rotate()
-        .resize(direct ? 1200 : 800, direct ? 1200 : 450, {
-          fit: "inside",
-          withoutEnlargement: true,
-        })
-        .webp({ quality: 80 })
-        .toBuffer();
-    });
+    return await runImageWork(() => renderPreviewImage(result.body, direct));
   } catch {
     return;
   }

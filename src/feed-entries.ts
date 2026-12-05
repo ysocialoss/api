@@ -5,6 +5,7 @@ import { posts, users } from "./db/schema.ts";
 import { postSelection, repostVisibleSql, serializePost } from "./post-data.ts";
 import { type EveStar, type UserPaint, userSelection } from "./user-data.ts";
 import { attachSelfReplies } from "./self-replies.ts";
+import { AuthError } from "./auth/provider.ts";
 
 type FeedUser = {
   id: string;
@@ -69,19 +70,29 @@ export function homeFeed(
   return chronologicalFeed(viewerId, cursor, limit, null);
 }
 
-export function followingFeed(
+export async function followingFeed(
   viewerId: string,
   cursor: { createdAt: string; id: string } | undefined,
   limit: number,
+  anchorId?: string,
 ) {
-  return chronologicalFeed(viewerId, cursor, limit, viewerId);
+  if (!anchorId) return chronologicalFeed(viewerId, cursor, limit, viewerId);
+  const [anchor] = await feedRows(viewerId, viewerId, undefined, 1, anchorId);
+  if (!anchor) throw new AuthError(404, "feed_anchor_not_found");
+  return chronologicalFeed(
+    viewerId,
+    { createdAt: new Date(Number(anchor.at_ms) + 1).toISOString(), id: anchor.post_id },
+    limit,
+    viewerId,
+  );
 }
 
-async function chronologicalFeed(
+async function feedRows(
   viewerId: string | null,
+  followerId: string | null,
   cursor: { createdAt: string; id: string } | undefined,
   limit: number,
-  followerId: string | null,
+  onlyId?: string,
 ) {
   const activity = sql`coalesce(lr.created_at, p.created_at)`;
   const network = followerId
@@ -111,6 +122,7 @@ async function chronologicalFeed(
           : sql`and (p.parent_id is null or lr.user_id is not null)`
       }
       ${viewerId ? sql`and ${notBlockedSql(viewerId, sql`p.author_id`)}` : sql``}
+      ${onlyId ? sql`and p.id = ${onlyId}::uuid` : sql``}
       ${
         cursor
           ? sql`and (${activity} < ${cursor.createdAt}::timestamptz
@@ -120,6 +132,16 @@ async function chronologicalFeed(
     order by at desc, p.id desc
     limit ${limit + 1}
   `);
+  return rows;
+}
+
+async function chronologicalFeed(
+  viewerId: string | null,
+  cursor: { createdAt: string; id: string } | undefined,
+  limit: number,
+  followerId: string | null,
+) {
+  const rows = await feedRows(viewerId, followerId, cursor, limit);
   const page = rows.slice(0, limit);
   const [postsById, usersById] = await Promise.all([
     loadPosts(page.map((row) => row.post_id), viewerId),

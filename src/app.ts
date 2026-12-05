@@ -13,6 +13,7 @@ import domainRoutes from "./domains.ts";
 import { startGithubRefresh } from "./github-contribution-jobs.ts";
 import posts from "./posts.ts";
 import postImages, { startPostImageCleanup } from "./post-images.ts";
+import postDrafts from "./post-drafts.ts";
 import og from "./og.ts";
 import live from "./live.ts";
 import { startLiveEvents } from "./live-events.ts";
@@ -41,7 +42,9 @@ import gifMedia from "./gif-media.ts";
 import { userModeration } from "./moderation.ts";
 import { startRetention } from "./retention.ts";
 import blocks from "./blocks.ts";
+import inviteRoutes from "./invites.ts";
 import auth from "./auth.ts";
+import cnsWebhooks from "./auth/webhook.ts";
 import { pool } from "./db/index.ts";
 import { connectWithRetry } from "./db/connect.ts";
 import { env } from "./config.ts";
@@ -76,18 +79,14 @@ app.use((_req, res, next) => {
 });
 app.use(createHealthRouter(() => startupReady));
 app.use((req, res, next) => {
-  if (!startupReady && (req.path.startsWith("/api/") || req.path.startsWith("/auth"))) {
+  if (!startupReady && (req.path.startsWith("/api/") || req.path.startsWith("/auth") || req.path.startsWith("/webhooks/"))) {
     res.status(503).json({ error: "API is starting" });
     return;
   }
   next();
 });
 
-// The provider has not supplied its webhook envelope or timestamp header contract.
-// Do not acknowledge delivery until signature verification can be implemented.
-app.post("/webhooks/cns", (_req, res) => {
-  res.status(503).json({ error: "webhooks_not_configured" });
-});
+app.use("/webhooks", cnsWebhooks);
 app.use("/api/reports", express.json({ limit: "64kb" }), reports);
 // Group messages carry one wrapped key per recipient device.
 app.use("/api/dms", express.json({ limit: "96kb" }));
@@ -96,6 +95,7 @@ app.use(express.json({ limit: "16kb" }));
 app.use("/auth", auth);
 app.use("/api/admin", admin);
 app.use("/api/blocks", blocks);
+app.use("/api/invites", inviteRoutes);
 app.use("/api/posts", posts);
 app.use("/api/feed", feed);
 app.use("/api/legal", legal);
@@ -104,6 +104,7 @@ app.use("/api/me", dataExport);
 app.use("/api/gifs", gifMedia);
 app.use("/api/moderation", userModeration);
 app.use("/api/post-images", postImages);
+app.use("/api/drafts", postDrafts);
 app.use("/api/og", og);
 app.use("/api/live", live);
 app.use("/api/notifications", notifications);
@@ -267,6 +268,9 @@ if (import.meta.main) {
       to_regclass('public.moderation_appeals') IS NOT NULL AND
       to_regclass('public.deleted_accounts') IS NOT NULL AND
       to_regclass('public.csam_incidents') IS NOT NULL AND
+      to_regclass('public.cns_webhook_events') IS NOT NULL AND
+      EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'auth_identities' AND column_name = 'cns_status_updated_at') AND
+      EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'auth_identities' AND column_name = 'last_sign_in_at') AND
       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'terms_version') AND
       to_regclass('public.posts_author_idx') IS NOT NULL AND
       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'feed_personalize') AND

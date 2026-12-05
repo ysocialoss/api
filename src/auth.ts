@@ -26,6 +26,8 @@ import { env } from "./config.ts";
 import { AuthError, exchange, providerPost } from "./auth/provider.ts";
 import { decrypt, decryptJson, encrypt, hash, random } from "./auth/secrets.ts";
 import { readSession } from "./auth/session.ts";
+import { inviteCodePattern, redeemInvite } from "./invites.ts";
+import { translationEnabled } from "./translate.ts";
 
 const router = Router();
 const callbackPath = "/auth/callback";
@@ -84,6 +86,7 @@ router.get(["/login", "/admin/login"], async (req, res) => {
     verifier = random() + random(),
     nonce = random();
   const browser = cookie(req, "oauth_browser") || random();
+  const invite = z.string().regex(inviteCodePattern).safeParse(req.query.invite);
   await db
     .delete(oauthTransactions)
     .where(lt(oauthTransactions.expiresAt, new Date()));
@@ -109,6 +112,7 @@ router.get(["/login", "/admin/login"], async (req, res) => {
     nonce,
     appRedirect: app?.redirect ?? null,
     appChallenge: app?.challenge ?? null,
+    inviteCode: !admin && invite.success ? invite.data : null,
     expiresAt: new Date(Date.now() + 600000),
   });
 
@@ -179,6 +183,7 @@ router.get("/callback", async (req, res) => {
           username: result.profile.preferred_username,
           displayName: result.profile.name,
           picture: result.profile.picture ?? null,
+          pendingInviteCode: attempt.inviteCode,
         })
         .onConflictDoUpdate({
           target: [authIdentities.issuer, authIdentities.subject],
@@ -187,7 +192,9 @@ router.get("/callback", async (req, res) => {
             displayName: result.profile.name,
             picture: result.profile.picture ?? null,
             profileSyncedAt: new Date(),
+            lastSignInAt: new Date(),
             deletedAt: null,
+            ...(attempt.inviteCode ? { pendingInviteCode: attempt.inviteCode } : {}),
           },
         })
         .returning();
@@ -303,6 +310,7 @@ router.get("/me", async (req, res) => {
       ? session.user.termsVersion === termsVersion
       : null,
     termsVersion,
+    translation: translationEnabled(),
     feedChoiceNeeded: session.user ? session.user.feedChoiceAt === null : false,
     user: session.user,
     avatarUrl: session.user ? session.user.avatarUrl : session.identity.picture,
@@ -448,9 +456,15 @@ router.post("/profile", async (req, res) => {
       .returning();
     await tx
       .update(authIdentities)
-      .set({ userId: created.id })
+      .set({ userId: created.id, pendingInviteCode: null })
       .where(eq(authIdentities.id, identity.id));
-    await publishWaitlistChange(tx);
+    const invited = identity.pendingInviteCode
+      ? await redeemInvite(tx, identity.pendingInviteCode, created.id)
+      : false;
+    if (invited) {
+      await tx.update(users).set({ approvedAt: new Date() }).where(eq(users.id, created.id));
+    }
+    await publishWaitlistChange(tx, invited ? created.id : "");
     return { ...created, avatarUrl: identity.picture };
   });
   res.status(201).json({

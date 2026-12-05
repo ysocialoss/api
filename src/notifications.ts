@@ -100,6 +100,7 @@ router.get("/", async (req, res) => {
       chatPreview: sql<boolean>`not ${hideContent}::boolean and ${notifications.kind} = 'dm_message'`,
       hasGif: sql<boolean>`${posts.gif} IS NOT NULL`,
       hasVoice: sql<boolean>`${posts.voice} IS NOT NULL`,
+      onReply: sql<boolean>`${posts.parentId} IS NOT NULL`,
       imageIds: sql<string[]>`case when ${hideContent}::boolean or ${posts.imageIds} is null then '{}'::uuid[] else ${posts.imageIds} end`,
       readAt: notifications.readAt,
       createdAt: notifications.createdAt,
