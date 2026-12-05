@@ -44,6 +44,10 @@ export async function collectExport(userId: string) {
     "connections.json": await rows(sql`select provider, external_id, username, display_name, profile_url, display_on_profile, created_at from connections where user_id = ${id}`),
     "github.json": await rows(sql`select github_id, login, contribution_count, display_on_profile, checked_at from github_connections where user_id = ${id}`),
     "domains.json": await rows(sql`select domain, verified_at, display_on_profile, created_at from user_domains where user_id = ${id}`),
+    "events.json": {
+      submissions: await rows(sql`select s.id, e.slug as event, s.status, s.data, s.feedback, s.created_at, s.updated_at from event_submissions s join events e on e.id = s.event_id where s.user_id = ${id} order by s.created_at`),
+      votes: await rows(sql`select e.slug as event, v.submission_id, v.created_at from event_votes v join events e on e.id = v.event_id where v.user_id = ${id} order by v.created_at`),
+    },
     "social.json": {
       following: await rows(sql`select u.handle, f.created_at from user_follows f join users u on u.id = f.following_id where f.follower_id = ${id}`),
       followers: await rows(sql`select u.handle, f.created_at from user_follows f join users u on u.id = f.follower_id where f.following_id = ${id}`),
@@ -93,6 +97,7 @@ export async function collectExport(userId: string) {
   const keys = new Set<string>();
   for (const key of [profile.avatar_key, profile.banner_key]) if (typeof key === "string") keys.add(key);
   for (const { key } of await rows(sql`select key from avatar_history where user_id = ${id}`)) keys.add(key as string);
+  for (const { key } of await rows(sql`select object_key as key from event_submission_images where uploader_id = ${id} and submission_id is not null`)) keys.add(key as string);
   for (const { key } of await rows(sql`select voice->>'key' as key from posts where author_id = ${id} and voice is not null`))
     if (typeof key === "string") keys.add(key);
   const missing: string[] = [];
@@ -109,7 +114,7 @@ export async function collectExport(userId: string) {
     "ysocial data export (GDPR Art. 15 and 20)",
     `Created: ${new Date().toISOString()}`,
     "All JSON files are UTF-8. Timestamps are ISO 8601 in UTC.",
-    "media/ holds your post images, avatars, banner and voice notes.",
+    "media/ holds your post images, event submission images, avatars, banner and voice notes.",
     missing.length ? `These media files could not be read right now: ${missing.join(", ")}` : "",
   ].filter(Boolean).join("\n");
   return { files, media };
