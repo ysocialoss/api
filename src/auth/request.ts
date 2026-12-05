@@ -30,10 +30,13 @@ export function sessionToken(
   return allowBearer ? (bearer.exec(authorization)?.[1] ?? "") : "";
 }
 
+export function hasBearer(req: Pick<Request, "headers">) {
+  return bearer.test(req.headers.authorization ?? "");
+}
+
 export function requireOrigin(req: Request, origin = env.APP_ORIGIN) {
   // Browsers never attach a bearer token on their own, so it can't be used cross-site (no CSRF).
-  if (origin === env.APP_ORIGIN && bearer.test(req.headers.authorization ?? ""))
-    return;
+  if (origin === env.APP_ORIGIN && hasBearer(req)) return;
   if (req.headers.origin !== origin) throw new AuthError(403, "invalid_origin");
 }
 

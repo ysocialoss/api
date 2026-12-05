@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { config } from "dotenv";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
+import { WebSocket } from "ws";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 
 config({ path: new URL("../.env", import.meta.url), quiet: true });
@@ -21,6 +22,9 @@ test("native apps sign in through a one-time code and use the session as a beare
   url.pathname = `/${name}`;
   let database;
   let server;
+  let stopEvents;
+  let transport;
+  const sockets = [];
   try {
     await connection.query(`CREATE DATABASE ${name}`);
     Object.assign(process.env, {
@@ -33,12 +37,24 @@ test("native apps sign in through a one-time code and use the session as a beare
     database = await import("../src/db/index.ts");
     const { app } = await import("../src/app.ts");
     const { env } = await import("../src/config.ts");
+    const { startLiveEvents } = await import("../src/live-events.ts");
+    const { attachDmSocket } = await import("../src/dm-socket.ts");
     await migrate(database.db, {
       migrationsFolder: fileURLToPath(new URL("../drizzle", import.meta.url)),
     });
     server = app.listen(0, "127.0.0.1");
     await once(server, "listening");
     const base = `http://127.0.0.1:${server.address().port}`;
+    transport = attachDmSocket(server);
+    const listening = Promise.withResolvers();
+    stopEvents = startLiveEvents({
+      ...transport,
+      setListening(ready) {
+        transport.setListening(ready);
+        if (ready) listening.resolve();
+      },
+    });
+    await listening.promise;
 
     const fetchHttp = globalThis.fetch;
     const tokenEndpoint = "https://provider.test/token";
@@ -238,6 +254,36 @@ test("native apps sign in through a one-time code and use the session as a beare
     );
     assert.equal((await terms(bearer)).status, 204);
 
+    await database.pool.query(
+      "UPDATE users SET approved_at = now() WHERE handle = 'app_user'",
+    );
+    const upgrade = (headers) =>
+      new Promise((resolve) => {
+        const socket = new WebSocket(`${base.replace("http", "ws")}/api/dms/live`, {
+          headers,
+        });
+        sockets.push(socket);
+        socket.once("open", () => resolve("open"));
+        socket.once("unexpected-response", (_request, response) =>
+          resolve(response.statusCode),
+        );
+        socket.once("error", () => {});
+      });
+    assert.equal(await upgrade(bearer), "open");
+    assert.equal(await upgrade({ Cookie: webCookie }), 403);
+    assert.equal(
+      await upgrade({ Cookie: webCookie, Origin: env.APP_ORIGIN }),
+      "open",
+    );
+    assert.equal(
+      await upgrade({ Cookie: webCookie, Authorization: "Bearer junk" }),
+      403,
+    );
+    assert.equal(
+      await upgrade({ Cookie: webCookie, Authorization: "Basic junk" }),
+      403,
+    );
+
     // An app login doesn't sign the browser out.
     assert.equal(
       (
@@ -271,6 +317,9 @@ test("native apps sign in through a one-time code and use the session as a beare
       true,
     );
   } finally {
+    for (const socket of sockets) socket.terminate();
+    stopEvents?.();
+    transport?.stop();
     if (server) await new Promise((resolve) => server.close(resolve));
     if (database) await database.pool.end();
     await connection.query(`DROP DATABASE IF EXISTS ${name}`);

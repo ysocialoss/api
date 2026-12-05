@@ -1,7 +1,7 @@
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer } from "ws";
-import { cookie } from "./auth/request.ts";
+import { hasBearer, sessionToken } from "./auth/request.ts";
 import { readSession } from "./auth/session.ts";
 import { env } from "./config.ts";
 import { sql } from "drizzle-orm";
@@ -40,8 +40,9 @@ export function attachDmSocket(server: Server) {
     socket.on("error", () => socket.destroy());
     if (request.url !== "/api/dms/live" || request.headers.upgrade?.toLowerCase() !== "websocket")
       return reject(socket, "404 Not Found");
-    if (request.headers.origin !== env.APP_ORIGIN) return reject(socket, "403 Forbidden");
-    const token = cookie(request, "session");
+    if (!hasBearer(request) && request.headers.origin !== env.APP_ORIGIN)
+      return reject(socket, "403 Forbidden");
+    const token = sessionToken(request);
     if (!token) return reject(socket, "401 Unauthorized");
     if (!listening || connections.size >= env.LIVE_MAX_STREAMS || upgrades.size >= MAX_PENDING_UPGRADES)
       return reject(socket, "503 Service Unavailable");
