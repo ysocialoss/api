@@ -633,6 +633,13 @@
       "breakpoints": true
     },
     {
+      "idx": 90,
+      "version": "7",
+      "when": 1795800850000,
+      "tag": "0090_app_login",
+      "breakpoints": true
+    },
+    {
       "idx": 91,
       "version": "7",
       "when": 1795800900000,
