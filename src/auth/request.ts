@@ -16,9 +16,9 @@ export function cookie(req: Pick<Request, "headers">, key: string) {
 const bearer = /^Bearer ([A-Za-z0-9_-]{1,256})$/;
 
 /**
- * The session token of a request. Native apps send `Authorization: Bearer <token>`
+ * The session token of a request. Native apps send `Authorization: Bearer <token>`,
  * browsers send the `session` cookie. When an Authorization header is
- * present the cookie is never used
+ * present the cookie is never used.
  * Staff routes pass `allowBearer: false`: admin stays browser-only.
  */
 export function sessionToken(

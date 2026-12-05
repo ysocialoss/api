@@ -255,8 +255,15 @@ test("native apps sign in through a one-time code and use the session as a beare
     assert.equal((await terms(bearer)).status, 204);
 
     await database.pool.query(
-      "UPDATE users SET approved_at = now() WHERE handle = 'app_user'",
+      "UPDATE users SET approved_at = now(), role = 'admin' WHERE handle = 'app_user'",
     );
+    const staff = (headers) =>
+      fetch(`${base}/api/admin/session`, { headers }).then(
+        (response) => response.status,
+      );
+    assert.equal(await staff({ Cookie: webCookie }), 204);
+    assert.equal(await staff(bearer), 401);
+    assert.equal(await staff({ ...bearer, Cookie: webCookie }), 401);
     const upgrade = (headers) =>
       new Promise((resolve) => {
         const socket = new WebSocket(`${base.replace("http", "ws")}/api/dms/live`, {
