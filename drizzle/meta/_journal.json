@@ -633,6 +633,13 @@
       "breakpoints": true
     },
     {
+      "idx": 90,
+      "version": "7",
+      "when": 1795800850000,
+      "tag": "0090_app_login",
+      "breakpoints": true
+    },
+    {
       "idx": 91,
       "version": "7",
       "when": 1795800900000,
@@ -651,6 +658,13 @@
       "version": "7",
       "when": 1795973700000,
       "tag": "0093_app_settings",
+      "breakpoints": true
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1795973800000,
+      "tag": "0094_invite_revocation",
       "breakpoints": true
     },
     {

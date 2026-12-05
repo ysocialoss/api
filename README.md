@@ -110,6 +110,8 @@ When you add an API error string, add it there too, in the matching range.
 | YS-1007 | `invalid_provider_identity` | The identity returned by the sign-in provider was not valid. |
 | YS-1008 | `login_not_configured` | The sign-in provider is not configured on the server. |
 | YS-1009 | `provider_unavailable` | The sign-in provider could not be reached. |
+| YS-1010 | `invalid_app_login` | A native app sign-in used a redirect URI that is not registered or a malformed code challenge. |
+| YS-1011 | `invalid_login_code` | The one-time app sign-in code was wrong, expired, already used, or did not match its code verifier. |
 
 ## 2xxx: Posts
 
