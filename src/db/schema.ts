@@ -11,6 +11,7 @@ import {
   check,
   customType,
   boolean,
+  date,
   doublePrecision,
   pgEnum,
   integer,
@@ -426,6 +427,35 @@ export const appLoginCodes = pgTable("app_login_codes", {
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 });
 
+export type SongLinks = Partial<Record<string, string>>;
+
+export const songs = pgTable("songs", {
+  id: bigint({ mode: "number" }).primaryKey(),
+  title: text().notNull(),
+  artist: text().notNull(),
+  artistId: bigint("artist_id", { mode: "number" }),
+  album: text(),
+  albumId: bigint("album_id", { mode: "number" }),
+  coverMd5: text("cover_md5"),
+  duration: integer().notNull(),
+  explicit: boolean().notNull().default(false),
+  isrc: text(),
+  releaseDate: date("release_date", { mode: "string" }),
+  deezerUrl: text("deezer_url").notNull(),
+  previewUrl: text("preview_url"),
+  previewExpiresAt: timestamp("preview_expires_at", { withTimezone: true }),
+  links: jsonb().$type<SongLinks>().notNull().default(sql`'{}'::jsonb`),
+  linksSource: text("links_source").notNull().default("deezer"),
+  linksCheckedAt: timestamp("links_checked_at", { withTimezone: true }),
+  fetchedAt: timestamp("fetched_at", { withTimezone: true }).notNull().defaultNow(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  check("songs_cover_check", sql`${table.coverMd5} IS NULL OR ${table.coverMd5} ~ '^[a-f0-9]{32}$'`),
+  check("songs_duration_check", sql`${table.duration} >= 0`),
+  check("songs_links_source_check", sql`${table.linksSource} IN ('deezer', 'songlink')`),
+  index("songs_links_source_idx").on(table.linksSource, table.linksCheckedAt),
+]);
+
 export const posts = pgTable(
   "posts",
   {
@@ -447,6 +477,7 @@ export const posts = pgTable(
     voice: jsonb().$type<Voice>(),
     imageIds: uuid("image_ids").array().notNull().default(sql`'{}'::uuid[]`),
     poll: jsonb().$type<PollDefinition>(),
+    songId: bigint("song_id", { mode: "number" }).references(() => songs.id, { onDelete: "restrict" }),
     createdAt: timestamp("created_at", { withTimezone: true, precision: 3 })
       .notNull()
       .defaultNow(),
@@ -455,6 +486,7 @@ export const posts = pgTable(
     hiddenAt: timestamp("hidden_at", { withTimezone: true, precision: 3 }),
   },
   (table) => [
+    index("posts_song_idx").on(table.songId).where(sql`${table.songId} IS NOT NULL`),
     index("posts_quoted_idx").on(table.quotedPostId).where(sql`${table.quotedPostId} IS NOT NULL`),
     check(
       "posts_quote_check",
@@ -470,7 +502,7 @@ export const posts = pgTable(
     index("posts_content_search_idx").using("gin", sql`to_tsvector('simple', ${table.content})`),
     check(
       "posts_content_check",
-      sql`char_length(${table.content}) <= 2000 AND (${table.content} ~ '[^[:space:]]' OR (${table.content} = '' AND (${table.gif} IS NOT NULL OR ${table.poll} IS NOT NULL OR ${table.voice} IS NOT NULL OR cardinality(${table.imageIds}) > 0)))`,
+      sql`char_length(${table.content}) <= 2000 AND (${table.content} ~ '[^[:space:]]' OR (${table.content} = '' AND (${table.gif} IS NOT NULL OR ${table.poll} IS NOT NULL OR ${table.voice} IS NOT NULL OR ${table.songId} IS NOT NULL OR cardinality(${table.imageIds}) > 0)))`,
     ),
   ],
 );
@@ -484,12 +516,14 @@ export const postDrafts = pgTable("post_drafts", {
   content: text().notNull().default(""),
   gif: jsonb().$type<DraftGif>(),
   poll: jsonb().$type<DraftPoll>(),
+  songId: bigint("song_id", { mode: "number" }).references(() => songs.id, { onDelete: "restrict" }),
   imageIds: uuid("image_ids").array().notNull().default(sql`'{}'::uuid[]`),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   index("post_drafts_user_idx").on(table.userId, table.updatedAt.desc()),
   index("post_drafts_updated_idx").on(table.updatedAt),
+  index("post_drafts_song_idx").on(table.songId).where(sql`${table.songId} IS NOT NULL`),
 ]);
 
 export const postImages = pgTable("post_images", {
@@ -809,6 +843,7 @@ export type ReportSnapshot =
       parentId: string | null;
       quotedPostId: string | null;
       gifUrl: string | null;
+      songTitle?: string | null;
       imageIds: string[];
       hasVoice: boolean;
       pollTitle: string | null;

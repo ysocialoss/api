@@ -63,6 +63,7 @@ import { readGifSelection } from "./storage/klipy.ts";
 import { pollDefinitionSchema } from "./poll-schema.ts";
 import { flushMediaDeletions } from "./storage/media-lifecycle.ts";
 import { readVoiceSelection } from "./storage/voice-selection.ts";
+import { songExists } from "./songs.ts";
 import { previewIconForPost, previewImageForPost, previewsForPost } from "./link-previews.ts";
 import { readFeedContext, recordFeedEvent, type FeedContext } from "./ranking/events.ts";
 
@@ -78,12 +79,13 @@ const createSchema = postContentSchema
       .default([]),
     gifToken: z.string().min(1).max(4096).optional(),
     voiceToken: z.string().min(1).max(4096).optional(),
+    songId: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
     poll: pollDefinitionSchema.optional(),
     // Makes this a quote post: a new top-level post that embeds the quoted one.
     quotedPostId: z.uuid().optional(),
   })
-  .refine(({ content, gifToken, poll, voiceToken, attachmentIds }) =>
-    Boolean(content || gifToken || poll || voiceToken || attachmentIds.length));
+  .refine(({ content, gifToken, poll, voiceToken, songId, attachmentIds }) =>
+    Boolean(content || gifToken || poll || voiceToken || songId || attachmentIds.length));
 const cursorSchema = z.strictObject({
   createdAt: z.iso.datetime(),
   id: z.uuid(),
@@ -127,6 +129,8 @@ async function createPost({
   const gif = selection?.gif ?? null;
   const voiceSelection = input.voiceToken ? readVoiceSelection(input.voiceToken, userId) : null;
   const voice = voiceSelection?.voice ?? null;
+  const songId = input.songId ?? null;
+  if (songId !== null && !(await songExists(songId))) throw new AuthError(400, "invalid_song_selection");
   const id = await db.transaction(async (tx) => {
     // Lock the staged upload against the cleanup worker. Only one post may claim it.
     const [pendingVoice] = voice ? await tx.select().from(mediaDeletions)
@@ -168,6 +172,7 @@ async function createPost({
             content: input.content,
             gif,
             voice,
+            songId,
             imageIds: input.attachmentIds,
             poll: input.poll,
             parentId,
@@ -251,6 +256,7 @@ async function createPost({
         content: posts.content,
         gif: posts.gif,
         voice: posts.voice,
+        songId: posts.songId,
         imageIds: posts.imageIds,
         poll: posts.poll,
       })
@@ -268,6 +274,7 @@ async function createPost({
       existing.content !== input.content ||
       existing.gif?.url !== gif?.url ||
       existing.voice?.key !== voice?.key ||
+      existing.songId !== songId ||
       !isDeepStrictEqual(existing.imageIds, input.attachmentIds) ||
       savedPoll?.title !== input.poll?.title ||
       savedPoll?.anonymous !== input.poll?.anonymous ||

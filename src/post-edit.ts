@@ -32,6 +32,7 @@ export async function editPost(tx: Transaction, { id, content, editor }: {
     content: posts.content,
     gif: posts.gif,
     voice: posts.voice,
+    songId: posts.songId,
     imageIds: posts.imageIds,
     poll: posts.poll,
     createdAt: posts.createdAt,
@@ -40,7 +41,7 @@ export async function editPost(tx: Transaction, { id, content, editor }: {
   if (!existing) throw new AuthError(404, "post_not_found");
   if (editor.kind === "author" && existing.authorId !== editor.id)
     throw new AuthError(403, "not_post_author");
-  if (!content && !existing.gif && !existing.poll && !existing.voice && !existing.imageIds.length)
+  if (!content && !existing.gif && !existing.poll && !existing.voice && !existing.songId && !existing.imageIds.length)
     throw new AuthError(400, "invalid_content");
 
   const changed = existing.content !== content;
