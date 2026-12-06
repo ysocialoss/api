@@ -7,6 +7,7 @@ import adminActivity from "./admin-activity.ts";
 import adminChangelog from "./admin-changelog.ts";
 import adminFeatures from "./admin-features.ts";
 import adminSystem from "./admin-system.ts";
+import adminQueues from "./admin-queues.ts";
 import adminReports, { openReportCount } from "./admin-reports.ts";
 import { db } from "./db/index.ts";
 import { authIdentities, githubConnections, invites, moderationActivity, pollVotes, postImageFlags, postImages, posts, userRole, users } from "./db/schema.ts";
@@ -35,6 +36,7 @@ router.use((_req, res, next) => {
   next();
 });
 
+router.use("/queues", adminQueues);
 router.use("/reports", adminReports);
 router.use("/appeals", adminAppeals);
 router.use("/safety", adminSafety);
