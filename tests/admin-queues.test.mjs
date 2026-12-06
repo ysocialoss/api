@@ -61,7 +61,7 @@ test("queue counts reflect open work and hide admin-only queues from moderators"
     assert.equal((await read(member)).status, 403);
 
     const empty = await (await read(admin)).json();
-    assert.deepEqual(empty, { reports: 0, appeals: 0, waitlist: 2, flags: 0, contact: 0, safety: 0 });
+    assert.deepEqual(empty, { role: "admin", reports: 0, appeals: 0, waitlist: 2, flags: 0, contact: 0, safety: 0 });
 
     await database.pool.query(
       "INSERT INTO reports (reporter_id, reporter_handle, target_type, target_key, target_user_id, target_handle, reason, snapshot) VALUES ($1, 'member', 'user', $2, $2, 'moderator', 'spam', '{}'::jsonb)",
@@ -77,6 +77,7 @@ test("queue counts reflect open work and hide admin-only queues from moderators"
     );
 
     const asAdmin = await (await read(admin)).json();
+    assert.equal(asAdmin.role, "admin");
     assert.equal(asAdmin.reports, 1);
     assert.equal(asAdmin.contact, 1);
     assert.equal(asAdmin.safety, 1);
@@ -84,6 +85,7 @@ test("queue counts reflect open work and hide admin-only queues from moderators"
     const response = await read(moderator);
     assert.equal(response.headers.get("cache-control"), "no-store");
     const asModerator = await response.json();
+    assert.equal(asModerator.role, "moderator");
     assert.equal(asModerator.reports, 1);
     assert.equal(asModerator.waitlist, 2);
     assert.equal(asModerator.contact, null);

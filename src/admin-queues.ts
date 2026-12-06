@@ -25,7 +25,7 @@ router.use((_req, res, next) => {
 
 router.get("/", async (req, res) => {
   const viewer = await requireStaff(req);
-  res.json(await readQueueCounts(viewer.role === "admin"));
+  res.json({ role: viewer.role, ...await readQueueCounts(viewer.role === "admin") });
 });
 
 export default router;
