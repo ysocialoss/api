@@ -11,7 +11,6 @@ import { avatarDataUri, renderPostCard } from "./og/post-card.ts";
 import { renderProfileCard } from "./og/profile-card.ts";
 import { eventMeta } from "./og/event-meta.ts";
 import { renderEventCard } from "./og/event-card.ts";
-import { eventState } from "./event-data.ts";
 import { PngCache } from "./og/png-cache.ts";
 import {
   excerpt,
@@ -145,14 +144,9 @@ router.get("/events/:slug.png", async (req, res) => {
   let png = eventCache.get(slug);
   if (!png) {
     const event = await findOgEvent(slug);
-    const state = await eventState(event);
     png = await renderEventCard({
       title: event.title,
       tagline: event.tagline,
-      phase: state.phase,
-      stage: state.current?.title ?? null,
-      startsAt: state.stages[0]?.startsAt ?? null,
-      endsAt: state.stages.at(-1)?.endsAt ?? null,
     });
     eventCache.set(slug, png);
   }
