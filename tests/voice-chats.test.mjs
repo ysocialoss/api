@@ -57,6 +57,7 @@ test("voice chat posts: audiences, tokens, host controls and webhooks", async ()
       LIVEKIT_API_KEY: "testkey",
       LIVEKIT_API_SECRET: "test-secret-test-secret-test-secret-42",
       VOICE_CHAT_MAX_PARTICIPANTS: "3",
+      ADMIN_ORIGIN: "http://localhost:3200",
     });
     const { app } = await import("../src/app.ts");
     const database = await import("../src/db/index.ts");
@@ -284,6 +285,32 @@ test("voice chat posts: audiences, tokens, host controls and webhooks", async ()
       body: JSON.stringify({ event: "room_finished", room: { name: publicChat.id } }),
       headers: { Authorization: "nope", "Content-Type": "application/webhook+json" },
     }, 401);
+
+    assert.deepEqual(await expect("/api/voice-chats"), { available: true });
+
+    const moderator = await account("vc_moderator");
+    await pool.query("UPDATE users SET role = 'moderator' WHERE id = $1", [moderator.id]);
+    const staff = { headers: { Origin: env.ADMIN_ORIGIN } };
+    await expect("/api/admin/voice-chats", { user: host, ...staff }, 403);
+    const overview = await expect("/api/admin/voice-chats", { user: moderator, ...staff });
+    assert.equal(overview.available, true);
+    assert.equal(overview.server.status, "ok");
+    assert.deepEqual(overview.live.map((chat) => chat.postId), [publicChat.id]);
+    assert.equal(overview.live[0].host.handle, host.handle);
+    assert.ok(overview.recent.some((chat) => chat.postId === friendsChat.id));
+
+    const staffChat = await startChat(friend, "staff ends this", { audience: "public" });
+    await expect(`/api/admin/voice-chats/${staffChat.id}/end`, { user: friend, method: "POST", ...staff }, 403);
+    await expect(`/api/admin/voice-chats/${staffChat.id}/end`, { user: moderator, method: "POST" }, 403);
+    await expect(`/api/admin/voice-chats/${staffChat.id}/end`, { user: moderator, method: "POST", ...staff }, 204);
+    await expect(`/api/admin/voice-chats/${staffChat.id}/end`, { user: moderator, method: "POST", ...staff }, 410);
+    await expect(`/api/voice-chats/${staffChat.id}/token`, { user: stranger, method: "POST" }, 410);
+    assert.ok(livekit.calls.some((call) => call.method === "DeleteRoom" && call.input.room === staffChat.id));
+    const { rows: logged } = await pool.query(
+      "SELECT actor_handle, target_handle FROM moderation_activity WHERE action = 'endVoiceChat' AND target_id = $1",
+      [staffChat.id],
+    );
+    assert.deepEqual(logged, [{ actor_handle: moderator.handle, target_handle: friend.handle }]);
 
     // Deleting the post closes its room.
     await expect(`/api/posts/${publicChat.id}`, { user: host, method: "DELETE" }, 204);
