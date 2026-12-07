@@ -2,7 +2,7 @@ import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { notBlockedSql } from "./blocks.ts";
 import { db } from "./db/index.ts";
 import { posts, users } from "./db/schema.ts";
-import { postSelection, repostVisibleSql, serializePost } from "./post-data.ts";
+import { postSelection, repostVisibleSql, serializePost, voiceChatAllowedSql } from "./post-data.ts";
 import { type EveStar, type UserPaint, userSelection } from "./user-data.ts";
 import { attachSelfReplies } from "./self-replies.ts";
 import { AuthError } from "./auth/provider.ts";
@@ -33,7 +33,7 @@ function selectPosts(ids: string[], viewerId: string | null) {
     .select(postSelection(viewerId))
     .from(posts)
     .innerJoin(users, eq(users.id, posts.authorId))
-    .where(and(inArray(posts.id, ids), isNull(users.bannedAt), isNull(posts.hiddenAt)));
+    .where(and(inArray(posts.id, ids), isNull(users.bannedAt), isNull(posts.hiddenAt), voiceChatAllowedSql(viewerId)));
 }
 async function loadPosts(ids: string[], viewerId: string | null) {
   if (!ids.length) return new Map<string, PostRecord>();

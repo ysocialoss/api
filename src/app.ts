@@ -26,9 +26,11 @@ import advent from "./advent.ts";
 import celebrations from "./celebrations.ts";
 import eventRoutes from "./events.ts";
 import dms from "./dms.ts";
+import voiceChats, { startVoiceChatSweeper, voiceChatWebhooks } from "./voice-chats.ts";
 import { attachDmSocket } from "./dm-socket.ts";
 import { startPushDelivery } from "./push-delivery.ts";
 import { AuthError } from "./auth/provider.ts";
+import { ipBaseline, RateLimitError } from "./rate-limits.ts";
 import express, { type ErrorRequestHandler } from "express";
 import pg from "pg";
 import admin from "./admin.ts";
@@ -90,6 +92,10 @@ app.use((req, res, next) => {
   next();
 });
 
+// Per-IP cap on everything under /api and /auth. Health checks and webhooks are not counted.
+app.use(["/api", "/auth"], ipBaseline);
+
+app.use("/webhooks", voiceChatWebhooks);
 app.use("/webhooks", cnsWebhooks);
 app.use("/api/reports", express.json({ limit: "64kb" }), reports);
 // Group messages carry one wrapped key per recipient device.
@@ -128,6 +134,7 @@ app.use("/api/domains", domainRoutes);
 app.use("/api/avatars", avatars);
 app.use("/api/banners", banners);
 app.use("/api/voices", voices);
+app.use("/api/voice-chats", voiceChats);
 // Unknown API routes answer in JSON like every other API error.
 app.use(["/api", "/auth"], (_req, res) => {
   res.status(404).json({ error: "route_not_found" });
@@ -138,6 +145,10 @@ app.get("/", (_req, res) => {
 });
 
 const handleError: ErrorRequestHandler = (error: unknown, _req, res, _next) => {
+  if (error instanceof RateLimitError) {
+    res.set("Retry-After", String(error.retryAfterSeconds));
+    res.set("RateLimit-Policy", `${error.limit};w=${error.windowSeconds}`);
+  }
   if (error instanceof AuthError) {
     res.status(error.status).json({ error: error.code });
     return;
@@ -177,6 +188,7 @@ if (import.meta.main) {
   let stopLiveEvents = () => {};
   let stopGithubRefresh = () => {};
   let stopRetention = () => {};
+  let stopVoiceChatSweeper = () => {};
   let stopSongLinks = () => {};
   let stopImageMetadata = () => {};
   const stopMemoryMonitor = startMemoryMonitor();
@@ -200,6 +212,7 @@ if (import.meta.main) {
       dmSocket.stop();
       stopGithubRefresh();
       stopRetention();
+      stopVoiceChatSweeper();
       stopSongLinks();
       stopImageMetadata();
       stopMemoryMonitor();
@@ -218,10 +231,15 @@ if (import.meta.main) {
     shutdown.signal.throwIfAborted();
     const schema = await pool.query<{ ready: boolean }>(`SELECT
       to_regclass('public.post_likes') IS NOT NULL AND
+      to_regclass('public.rate_limits') IS NOT NULL AND
       to_regclass('public.post_topics') IS NOT NULL AND
       to_regclass('public.posts_content_search_idx') IS NOT NULL AND
       to_regclass('public.media_deletions') IS NOT NULL AND
       to_regclass('public.voice_jobs') IS NOT NULL AND
+      EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'voice_jobs' AND column_name = 'kind') AND
+      to_regclass('public.voice_chats') IS NOT NULL AND
+      to_regclass('public.voice_chat_invitees') IS NOT NULL AND
+      to_regclass('public.voice_chat_kick_votes') IS NOT NULL AND
       to_regclass('public.songs') IS NOT NULL AND
       to_regclass('public.api_quotas') IS NOT NULL AND
       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'posts' AND column_name = 'song_id') AND
@@ -303,6 +321,7 @@ if (import.meta.main) {
     stopLiveEvents = startLiveEvents(dmSocket);
     stopGithubRefresh = startGithubRefresh();
     stopRetention = startRetention();
+    stopVoiceChatSweeper = startVoiceChatSweeper();
     stopSongLinks = startSongLinks();
     stopImageMetadata = startImageMetadataBackfill();
     startupReady = true;

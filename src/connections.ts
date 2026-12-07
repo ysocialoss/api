@@ -1,3 +1,4 @@
+import { limitUser } from "./rate-limits.ts";
 import { Router } from "express";
 import { and, eq, gt } from "drizzle-orm";
 import { z } from "zod";
@@ -67,6 +68,7 @@ router.get("/", async (req, res) => {
 router.post("/:provider/connect", async (req, res) => {
   const provider = parseProvider(req.params.provider);
   const { id } = await requireUser(req);
+  await limitUser("connect", id);
   if (isLinkProvider(provider)) throw new AuthError(400, "invalid_connection");
   if (!providerConfigured(provider)) throw new AuthError(503, "connection_not_configured");
   const input = connectInput.safeParse(req.body);
@@ -94,6 +96,7 @@ const linkInput = z.strictObject({ url: z.string().trim().min(1).max(300) });
 router.post("/:provider/link", async (req, res) => {
   const provider = parseProvider(req.params.provider);
   const { id } = await requireUser(req);
+  await limitUser("connect", id);
   if (!isLinkProvider(provider)) throw new AuthError(400, "invalid_connection");
   const input = linkInput.safeParse(req.body);
   const identity = input.success ? parseProfileLink(provider, input.data.url) : null;

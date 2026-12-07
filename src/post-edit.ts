@@ -1,9 +1,9 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import { AuthError } from "./auth/provider.ts";
 import { hasTooManyBlankLines } from "./blank-lines.ts";
 import type { db } from "./db/index.ts";
-import { postEdits, posts } from "./db/schema.ts";
+import { postEdits, posts, voiceChats } from "./db/schema.ts";
 import { affectedPostIds, publishLiveChange } from "./live-events.ts";
 import { syncMentions } from "./mentions.ts";
 import { syncPostTopics } from "./topics.ts";
@@ -61,7 +61,10 @@ export async function editPost(tx: Transaction, { id, content, editor }: {
       postId: id, content: existing.content, versionAt: existing.editedAt ?? existing.createdAt,
     });
   }
-  await syncMentions(tx, id, editor.kind === "author" ? editor.id : null, content);
+  // Mentions in a restricted voice chat's title stay silent: the mentioned person may not be in its audience.
+  const [restricted] = await tx.select({ audience: voiceChats.audience }).from(voiceChats)
+    .where(and(eq(voiceChats.postId, id), ne(voiceChats.audience, "public")));
+  await syncMentions(tx, id, editor.kind === "author" && !restricted ? editor.id : null, content);
   await publishLiveChange(tx, await affectedPostIds(tx, id));
   return { authorId: existing.authorId, changed };
 }

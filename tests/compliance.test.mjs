@@ -132,17 +132,24 @@ test("legal, data rights, moderation transparency and safety", async (t) => {
       const own = await post(alice, "my exported post");
       await query("INSERT INTO post_likes (post_id, user_id) VALUES ($1, $2)", [await post(bob, "liked"), alice.id]);
       await query("INSERT INTO feed_events (user_id, type, post_id, origin) VALUES ($1, 'impression', $2, 'client')", [alice.id, own]);
+      const chat = await post(alice, "my voice chat");
+      await query("INSERT INTO voice_chats (post_id, host_id, audience, muted_ids, ended_at) VALUES ($1, $2, 'people', ARRAY[$3::uuid], now())", [chat, alice.id, bob.id]);
+      await query("INSERT INTO voice_chat_invitees (post_id, user_id) VALUES ($1, $2)", [chat, bob.id]);
       const response = await call(alice, "GET", "/api/me/export");
       assert.equal(response.status, 200);
       assert.equal(response.headers.get("content-type"), "application/zip");
       const files = unzipSync(new Uint8Array(await response.arrayBuffer()));
-      for (const file of ["profile.json", "posts.json", "social.json", "feed_events.json", "dm_metadata.json", "README.txt"])
+      for (const file of ["profile.json", "posts.json", "social.json", "feed_events.json", "dm_metadata.json", "voice-chats.json", "README.txt"])
         assert.ok(files[file], file);
       const read = (file) => JSON.parse(strFromU8(files[file]));
       assert.equal(read("profile.json").handle, "alice");
       assert.ok(read("posts.json").some((row) => row.content === "my exported post"));
       assert.equal(read("social.json").likes.length, 1);
       assert.equal(read("feed_events.json").length, 1);
+      const [hosted] = read("voice-chats.json").hosted;
+      assert.equal(hosted.post_id, chat);
+      assert.deepEqual(hosted.invited, ["bob"]);
+      assert.deepEqual(hosted.muted, ["bob"]);
       assert.equal((await call(alice, "GET", "/api/me/export")).status, 429);
     });
 

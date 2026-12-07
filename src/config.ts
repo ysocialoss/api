@@ -81,8 +81,16 @@ export const env = z
     IMAGE_WORK_CONCURRENCY: z.coerce.number().int().min(1).max(4).default(1),
     IMAGE_WORK_QUEUE: z.coerce.number().int().min(0).max(64).default(8),
     IMAGE_WORK_WAIT_MS: z.coerce.number().int().min(0).max(120_000).default(20_000),
+    LIVEKIT_URL: blank(z.url({ protocol: /^wss?$/ })),
+    LIVEKIT_API_URL: blank(z.url({ protocol: /^https?$/ })),
+    LIVEKIT_API_KEY: blank(z.string().min(1)),
+    LIVEKIT_API_SECRET: blank(z.string().min(32)),
+    VOICE_CHAT_MAX_PARTICIPANTS: z.coerce.number().int().min(2).max(500).default(50),
     TRUST_PROXY: blank(z.string()),
     CLIENT_IP_HEADER: blank(z.string().regex(/^[A-Za-z0-9-]+$/)),
+    // shared across replicas through the rate_limits table. false turns every limit off.
+    RATE_LIMITS_ENABLED: z.stringbool().default(true),
+    RATE_LIMIT_IP_PER_MINUTE: z.coerce.number().int().min(1).default(600),
     // set on staging so unreleased changelog entries show as "coming soon".
     CHANGELOG_SHOW_UNRELEASED: z.stringbool().default(false),
     NODE_ENV: z
@@ -109,6 +117,14 @@ if (
   throw new Error(
     "Production requires an HTTPS APP_ORIGIN and SESSION_ENCRYPTION_KEY",
   );
+}
+
+if (env.LIVEKIT_URL && (!env.LIVEKIT_API_KEY || !env.LIVEKIT_API_SECRET)) {
+  throw new Error("LIVEKIT_URL needs LIVEKIT_API_KEY and LIVEKIT_API_SECRET");
+}
+
+if (env.NODE_ENV === "production" && env.LIVEKIT_URL && !env.LIVEKIT_URL.startsWith("wss:")) {
+  throw new Error("Production requires a wss:// LIVEKIT_URL");
 }
 
 if (env.NODE_ENV === "production" && env.ADMIN_ORIGIN && !env.ADMIN_ORIGIN.startsWith("https:")) {

@@ -5,6 +5,7 @@ import { providerPost } from "./auth/provider.ts";
 import { decrypt } from "./auth/secrets.ts";
 import { MAX_CHANGED_IDS, publishLiveChange } from "./live-events.ts";
 import { queueDeletion } from "./storage/media-lifecycle.ts";
+import { closeVoiceChatRoom } from "./voice-chats.ts";
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -91,7 +92,16 @@ export async function removeUser(tx: Transaction, user: {
   // A fresh CNS callback can reactivate the identity. Older sessions stay invalid.
   await tx.update(authIdentities).set({ ...clearedIdentity(), userId: null })
     .where(eq(authIdentities.userId, user.id));
+  const { rows: hosted } = await tx.execute<{ post_id: string }>(sql`
+    select post_id from voice_chats where host_id = ${user.id} and ended_at is null
+  `);
+  await tx.execute(sql`
+    update voice_chats
+    set removed_ids = array_remove(removed_ids, ${user.id}::uuid), muted_ids = array_remove(muted_ids, ${user.id}::uuid)
+    where ${user.id}::uuid = any(removed_ids) or ${user.id}::uuid = any(muted_ids)
+  `);
   await tx.delete(users).where(eq(users.id, user.id));
+  for (const { post_id: postId } of hosted) void closeVoiceChatRoom(postId);
 
   await publishChanges(tx, rows);
   return { revokeTokens: sessions.map(({ encryptedTokens }) => encryptedTokens) };

@@ -101,6 +101,8 @@ const postFields = {
   song: sql<{ id: number; title: string; artist: string; coverMd5: string | null } | null>`(select jsonb_build_object('id', sg.id, 'title', sg.title, 'artist', sg.artist, 'coverMd5', sg.cover_md5) from songs sg where sg.id = ${posts.songId})`,
   imageIds: posts.imageIds,
   voiceUrl: sql<string | null>`${posts.voice}->>'url'`,
+  voiceKind: sql<"voice" | "audio" | null>`case when ${posts.voice} is null then null else coalesce(${posts.voice}->>'kind', 'voice') end`,
+  voiceName: sql<string | null>`${posts.voice}->>'name'`,
   hasPoll: sql<boolean>`${posts.poll} is not null`,
   hiddenAt: posts.hiddenAt,
   kind: sql<"Post" | "Reply">`case when ${posts.parentId} is null then 'Post' else 'Reply' end`,

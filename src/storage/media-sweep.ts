@@ -29,7 +29,7 @@ export async function sweepUnusedMedia(remove = false, database = db) {
       );
       const candidates = (page.Contents ?? []).flatMap((object) =>
         object.Key &&
-        /^(avatars|banners|voices|post-images|dm-attachments|event-assets|event-images)\/[a-f0-9-]{36}\.(avif|png|webp|gif|jpg|m4a|bin)$/.test(
+        /^(avatars|banners|voices|post-images|dm-attachments|event-assets|event-images)\/[a-f0-9-]{36}\.(avif|png|webp|gif|jpg|m4a|ogg|bin)$/.test(
           object.Key,
         ) &&
         object.LastModified &&

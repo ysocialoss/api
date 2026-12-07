@@ -1,3 +1,4 @@
+import { limitUser } from "./rate-limits.ts";
 import { Router } from "express";
 import { and, eq, gt } from "drizzle-orm";
 import { z } from "zod";
@@ -31,6 +32,7 @@ router.get("/", async (req, res) => {
 
 router.post("/connect", async (req, res) => {
   const { id } = await requireUser(req);
+  await limitUser("connect", id);
   if (!githubConfigured) throw new AuthError(503, "github_not_configured");
   const input = connectInput.safeParse(req.body);
   if (!input.success) throw new AuthError(400, "invalid_github_connection");
@@ -137,6 +139,7 @@ router.delete("/", async (req, res) => {
 
 router.post("/refresh", async (req, res) => {
   const { id } = await requireUser(req);
+  await limitUser("connect", id);
   const [connection] = await db.select({ id: githubConnections.id }).from(githubConnections)
     .where(eq(githubConnections.userId, id));
   if (!connection) throw new AuthError(404, "github_not_connected");

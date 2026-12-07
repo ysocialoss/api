@@ -21,6 +21,7 @@ export const retentionRules = [
   { name: "oauth_transactions", sql: "delete from oauth_transactions where expires_at < now()" },
   { name: "post_drafts", sql: "delete from post_drafts where updated_at < now() - interval '365 days'" },
   { name: "cns_webhook_events", sql: "delete from cns_webhook_events where received_at < now() - interval '7 days'" },
+  { name: "rate_limits", sql: "delete from rate_limits where window_start < now() - interval '1 day'" },
 ] as const;
 
 export async function runRetention(client: Pick<PoolClient, "query"> = pool) {

@@ -1,10 +1,11 @@
+import { limitUser } from "./rate-limits.ts";
 import { Router } from "express";
 import { and, asc, eq, exists, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "./db/index.ts";
 import { paints, userPaints, users } from "./db/schema.ts";
 import { AuthError } from "./auth/provider.ts";
-import { readViewerId, requireUser } from "./auth/request.ts";
+import { readViewerId, requireProfileOwner } from "./auth/request.ts";
 
 // A paint is owned when it is free or was granted to the user.
 function ownedBy(userId: string) {
@@ -45,7 +46,8 @@ router.get("/", async (req, res) => {
 
 // Set own paint
 router.put("/me", async (req, res) => {
-  const viewer = await requireUser(req);
+  const viewer = await requireProfileOwner(req);
+  await limitUser("profile_update", viewer.id);
   const input = z
     .strictObject({ paintId: z.uuid().nullable() })
     .safeParse(req.body);

@@ -1,3 +1,4 @@
+import { limitUser } from "./rate-limits.ts";
 import {
   replaceProfileMedia,
   removeRecentAvatar,
@@ -6,7 +7,7 @@ import {
 import { Router } from "express";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import { readViewerId, requireUser } from "./auth/request.ts";
+import { readViewerId, requireProfileOwner } from "./auth/request.ts";
 import { AuthError } from "./auth/provider.ts";
 import { db } from "./db/index.ts";
 import { avatarHistory, users } from "./db/schema.ts";
@@ -20,7 +21,8 @@ router.use((_req, res, next) => {
 });
 router.put("/me", async (req, res) => {
   // Authenticate and check the origin before buffering any upload.
-  const viewer = await requireUser(req);
+  const viewer = await requireProfileOwner(req);
+  await limitUser("upload", viewer.id);
   const media = await stageAvatarUpload(req, res, viewer.id);
   await replaceProfileMedia(viewer.id, media);
   res.json({ avatarUrl: `/api/${media.key}` });
@@ -60,13 +62,13 @@ router.get("/recent", async (req, res) => {
   });
 });
 router.post("/recent/:file", async (req, res) => {
-  const viewer = await requireUser(req);
+  const viewer = await requireProfileOwner(req);
   const key = `avatars/${avatarFile(req.params.file)}`;
   await replaceProfileMedia(viewer.id, { kind: "avatar", key, fromRecent: true });
   res.json({ avatarUrl: `/api/${key}` });
 });
 router.delete("/recent/:file", async (req, res) => {
-  const viewer = await requireUser(req);
+  const viewer = await requireProfileOwner(req);
   await removeRecentAvatar(viewer.id, `avatars/${avatarFile(req.params.file)}`);
   res.sendStatus(204);
 });

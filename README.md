@@ -50,6 +50,38 @@ of public posts is sent, without user identifiers. Results are cached in memory,
 account is limited to 40 translations per 10 minutes, and at most 6 run at once. Direct
 messages are never translated, because the server cannot read them.
 
+# Voice chats
+
+Live voice chats are optional. They need a self-hosted [LiveKit](https://livekit.io) SFU.
+Without `LIVEKIT_URL` the feature stays off. For local development, save this as
+`livekit.yaml` in the folder that holds the repositories:
+
+```yaml
+port: 7880
+bind_addresses: ["127.0.0.1"]
+rtc:
+  node_ip: 127.0.0.1
+keys:
+  devkey: devsecret-change-me-devsecret-change-me
+webhook:
+  api_key: devkey
+  urls:
+    - http://127.0.0.1:3100/webhooks/livekit
+```
+
+```sh
+docker run -d --name ysocial-livekit --network host \
+  -v "$PWD/livekit.yaml:/livekit.yaml:ro" livekit/livekit-server --config /livekit.yaml
+```
+
+The voice chat values in `env.sample` match this file. In production, `LIVEKIT_URL` is the
+public `wss://` address browsers connect to. The API reaches LiveKit's HTTP API on the same
+host over `https://` unless `LIVEKIT_API_URL` says otherwise, and the SFU's webhook points
+at `/webhooks/livekit` on the API. LiveKit needs public UDP and TCP ports for media, so it
+runs on its own server rather than behind Cloudflare Tunnel. Every 10 seconds the API
+syncs participant counts, ends chats that have been empty for 30 seconds, ends chats whose
+post was hidden or whose host was banned, and removes banned accounts from rooms.
+
 # Image placeholders
 
 Post images carry their size and a blurhash. Migration `0086_post_image_metadata` only adds the
@@ -172,13 +204,17 @@ When you add an API error string, add it there too, in the matching range.
 | YS-5009 | `avatar_in_use` | The avatar is still referenced and cannot be removed. |
 | YS-5010 | `invalid_voice` | The voice recording could not be read. |
 | YS-5011 | `voice_too_short` | The voice recording is shorter than 2 seconds. |
-| YS-5012 | `voice_too_long` | The voice recording is longer than 2 minutes. |
+| YS-5012 | `voice_too_long` | The voice recording is longer than 10 minutes. |
 | YS-5013 | `invalid_voice_selection` | The voice recording expired or was already used. |
 | YS-5014 | `voice_audio_required` | The request did not include audio. |
 | YS-5015 | `voice_not_found` | The voice message does not exist. |
 | YS-5016 | `voice_processing_unavailable` | Voice processing is unavailable. |
 | YS-5017 | `voice_processing_busy` | Voice processing is at capacity. The client retries this automatically. |
 | YS-5018 | `voice_not_configured` | Voice processing is not configured on the server. |
+| YS-5032 | `invalid_audio` | The uploaded audio file could not be read. |
+| YS-5033 | `audio_too_short` | The uploaded audio file is shorter than 2 seconds. |
+| YS-5034 | `audio_too_long` | The uploaded audio file is longer than 10 minutes. |
+| YS-5035 | `audio_format_required` | The upload is not an MP3, WAV, FLAC or M4A file. |
 
 ## 6xxx: GIFs
 
@@ -228,6 +264,24 @@ When you add an API error string, add it there too, in the matching range.
 | YS-8025 | `invalid_review` | The review decision is not valid. |
 | YS-8026 | `feedback_required` | Rejecting an entry needs a reason that is shown to its author. |
 | YS-8027 | `invalid_results` | The list of winners is not valid. |
+
+## 94xx: Voice chats
+
+| Code | Error string | Meaning |
+| --- | --- | --- |
+| YS-9401 | `voice_chats_unavailable` | Voice chats are not configured on the server or the media server cannot be reached. |
+| YS-9402 | `voice_chat_not_found` | The voice chat does not exist or the caller may not see it. |
+| YS-9403 | `voice_chat_ended` | The voice chat has ended. |
+| YS-9404 | `voice_chat_full` | The voice chat has reached `VOICE_CHAT_MAX_PARTICIPANTS`. |
+| YS-9405 | `voice_chat_removed` | The host or a vote removed the caller from this voice chat. |
+| YS-9406 | `voice_chat_already_live` | The caller already hosts a voice chat that people are in. |
+| YS-9407 | `invalid_voice_chat_invitees` | An invite-only voice chat needs at least one person who may be invited. |
+| YS-9408 | `invalid_voice_chat_state` | The mute, deafen or vote request body is not valid. |
+| YS-9409 | `not_in_voice_chat` | The caller must be in the voice chat to do this. |
+| YS-9410 | `not_voice_chat_host` | Only the host can do this. |
+| YS-9411 | `voice_chat_participant_not_found` | The person is not in the voice chat. |
+| YS-9412 | `vote_kick_unavailable` | Too few people are in the voice chat to vote someone out. |
+| YS-9413 | `invalid_user_id` | The user ID is malformed or refers to the caller. |
 
 ## 9xxx: Unlisted errors
 

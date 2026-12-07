@@ -90,6 +90,7 @@ router.get("/", async (req, res) => {
     : isNull(notifications.conversationId);
   // Older clients validate a closed set of social notification kinds.
   const extendedKinds = req.query.extendedKinds === "true";
+  const voiceChatKinds = req.query.voiceChats === "true";
   const rows = await db
     .select({
       id: notifications.id,
@@ -140,7 +141,9 @@ router.get("/", async (req, res) => {
   res.json({
     notifications: page.map(({ hasGif, hasVoice, hasSong, ...row }) => ({
       ...row,
-      kind: extendedKinds ? row.kind : legacyKind(row.kind),
+      kind: row.kind === "voice_chat_invite" && !voiceChatKinds
+        ? "mention"
+        : extendedKinds ? row.kind : legacyKind(row.kind),
       preview: row.preview === null ? null : notificationPreview(row.preview, hasGif, hasVoice, hasSong),
     })),
     unreadCount: count.value,

@@ -1,3 +1,4 @@
+import { limitUser } from "./rate-limits.ts";
 import { createPrivateKey, createSign } from "node:crypto";
 import { Resolver } from "node:dns/promises";
 import { Router } from "express";
@@ -100,6 +101,7 @@ router.get("/", async (req, res) => {
 
 router.post("/", async (req, res) => {
   const { id } = await requireUser(req);
+  await limitUser("connect", id);
   const input = z.strictObject({ domain: z.string().min(1).max(300) }).safeParse(req.body);
   const domain = input.success ? normalizeDomain(input.data.domain) : null;
   if (!domain) throw new AuthError(400, "invalid_domain");
@@ -159,6 +161,7 @@ export async function lookupTxt(name: string) {
 
 router.post("/:id/verify", async (req, res) => {
   const { id: userId } = await requireUser(req);
+  await limitUser("connect", userId);
   const row = await ownDomain(userId, req.params.id);
   if (row.verifiedAt) {
     res.json({ domain: present(row) });
