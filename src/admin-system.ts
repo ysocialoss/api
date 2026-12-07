@@ -7,6 +7,7 @@ import { env } from "./config.ts";
 import { db, pool } from "./db/index.ts";
 import { isDraining, readHealthChecks } from "./health.ts";
 import { liveStreamCount } from "./live-events.ts";
+import { probeVoiceServer, voiceChatsEnabled } from "./voice-chats.ts";
 
 const startedAt = new Date(Date.now() - process.uptime() * 1000);
 const eventLoop = monitorEventLoopDelay({ resolution: 20 });
@@ -233,15 +234,17 @@ const configured = () => ({
   domainConnect: Boolean(env.DOMAIN_CONNECT_PRIVATE_KEY),
   adminOrigin: Boolean(env.ADMIN_ORIGIN),
   encryptedSessions: Boolean(env.SESSION_ENCRYPTION_KEY),
+  voiceChats: voiceChatsEnabled(),
 });
 
 const router = Router();
 
 router.get("/", async (req, res) => {
   await requireStaff(req);
-  const [checks, nsfw, databaseInfo, queueInfo, communityInfo, moderationInfo, feedInfo] = await Promise.all([
+  const [checks, nsfw, voice, databaseInfo, queueInfo, communityInfo, moderationInfo, feedInfo] = await Promise.all([
     section(readHealthChecks),
     probeNsfw(),
+    probeVoiceServer(),
     section(database),
     section(queues),
     section(community),
@@ -250,7 +253,7 @@ router.get("/", async (req, res) => {
   ]);
   res.json({
     generatedAt: new Date().toISOString(),
-    services: { ...(checks && !("error" in checks) ? checks : {}), nsfw },
+    services: { ...(checks && !("error" in checks) ? checks : {}), nsfw, voice },
     runtime: runtime(),
     configured: configured(),
     database: databaseInfo,

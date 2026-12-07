@@ -8,6 +8,7 @@ import adminChangelog from "./admin-changelog.ts";
 import adminFeatures from "./admin-features.ts";
 import adminSystem from "./admin-system.ts";
 import adminQueues from "./admin-queues.ts";
+import adminVoiceChats from "./admin-voice-chats.ts";
 import adminReports, { openReportCount } from "./admin-reports.ts";
 import { db } from "./db/index.ts";
 import { authIdentities, githubConnections, invites, moderationActivity, pollVotes, postImageFlags, postImages, posts, userRole, users } from "./db/schema.ts";
@@ -45,6 +46,7 @@ router.use("/activity", adminActivity);
 router.use("/system", adminSystem);
 router.use("/changelog", adminChangelog);
 router.use("/features", adminFeatures);
+router.use("/voice-chats", adminVoiceChats);
 
 router.get("/session", async (req, res) => {
   await requireStaff(req);
