@@ -18,7 +18,7 @@ import {
 } from "./db/schema.ts";
 import { env } from "./config.ts";
 import { AuthError, exchange, providerPost } from "./auth/provider.ts";
-import { decrypt, encrypt, hash, random } from "./auth/secrets.ts";
+import { decrypt, decryptJson, encrypt, hash, random } from "./auth/secrets.ts";
 import { readSession } from "./auth/session.ts";
 import { inviteCodePattern, redeemInvite } from "./invites.ts";
 import { translationEnabled } from "./translate.ts";
@@ -49,6 +49,7 @@ router.get(["/login", "/admin/login"], async (req, res) => {
   const origin = admin ? adminOrigin() : env.APP_ORIGIN;
   if (!env.SESSION_ENCRYPTION_KEY)
     throw new AuthError(503, "login_not_configured");
+
   const state = random(),
     verifier = random() + random(),
     nonce = random();
@@ -68,6 +69,7 @@ router.get(["/login", "/admin/login"], async (req, res) => {
   await db
     .delete(oauthTransactions)
     .where(lt(oauthTransactions.expiresAt, new Date()));
+
   await db.delete(authSessions).where(lt(authSessions.expiresAt, new Date()));
   await db.delete(appLoginCodes).where(lt(appLoginCodes.expiresAt, new Date()));
   await db.insert(oauthTransactions).values({

@@ -94,7 +94,28 @@ async function readChat(postId: string, viewerId: string | null): Promise<Chat> 
 
 const participantReads = new Map<string, { at: number; identities: Promise<string[]> }>();
 
-async function endChat(postId: string) {
+type Probe = { status: "ok" | "unavailable" | "off"; checkedAt: string; latencyMs: number; rooms: number | null };
+let probeCache: { probe: Probe; expires: number } | undefined;
+
+export async function probeVoiceServer(): Promise<Probe> {
+  if (probeCache && probeCache.expires > Date.now()) return probeCache.probe;
+  const started = performance.now();
+  let status: Probe["status"] = "off";
+  let count: number | null = null;
+  if (voiceChatsEnabled()) {
+    try {
+      count = (await rooms().listRooms()).length;
+      status = "ok";
+    } catch {
+      status = "unavailable";
+    }
+  }
+  const probe = { status, checkedAt: new Date().toISOString(), latencyMs: Math.round(performance.now() - started), rooms: count };
+  probeCache = { probe, expires: Date.now() + 30_000 };
+  return probe;
+}
+
+export async function endChat(postId: string) {
   const ended = await db.transaction(async (tx) => {
     const rows = await tx.update(voiceChats)
       .set({ endedAt: new Date(), participantCount: 0 })
@@ -168,6 +189,9 @@ const router = Router();
 router.use((_req, res, next) => {
   res.set("Cache-Control", "no-store");
   next();
+});
+router.get("/", (_req, res) => {
+  res.json({ available: voiceChatsEnabled() });
 });
 router.use("/:postId", (req, _res, next) => {
   if (!z.uuid().safeParse(req.params.postId).success) throw new AuthError(400, "invalid_post_id");

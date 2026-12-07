@@ -156,7 +156,7 @@ router.get("/:file", async (req, res) => {
   if (!post) throw new AuthError(404, "voice_not_found");
   res.set("Cache-Control", "private, no-store");
   if (post.bannedAt || post.hiddenAt) {
-    const session = await readSession(sessionToken(req));
+    const session = await readSession(sessionToken(req, { bearer: false }));
     const viewer = session.kind === "authenticated" ? session.user : null;
     if (!viewer?.approvedAt || viewer.bannedAt || (viewer.role !== "admin" && viewer.role !== "moderator"))
       throw new AuthError(404, "voice_not_found");

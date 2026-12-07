@@ -3,6 +3,7 @@ import { alias } from "drizzle-orm/pg-core";
 import { postLikes, postReposts, postSaves, posts, profilePins, users } from "./db/schema.ts";
 import { avatarUrlSelection, eveStarJson, type EveStar, paintJson, type UserPaint, userSelection } from "./user-data.ts";
 import type { PollDefinition } from "./poll-schema.ts";
+import { songLinksEnabled } from "./song-links.ts";
 
 const previewAvatarUrl = avatarUrlSelection(alias(users, "u"));
 const previewPaint = paintJson(sql`u.paint_id`);
@@ -34,12 +35,39 @@ export const imageMetaSql = (ids: ReturnType<typeof sql>) => sql<PostImageMeta[]
   from post_images pi where pi.id = any(${ids})
 ), '[]'::jsonb)`;
 
+export type PostSong = {
+  id: number;
+  title: string;
+  artist: string;
+  album: string | null;
+  coverMd5: string | null;
+  duration: number;
+  explicit: boolean;
+  hasPreview: boolean;
+  deezerUrl: string;
+  links: Record<string, string>;
+  linksResolved: boolean;
+  linksPending: boolean;
+};
+export const songSql = (id: ReturnType<typeof sql>) => sql<PostSong | null>`(
+  select jsonb_build_object('id', sg.id, 'title', sg.title, 'artist', sg.artist, 'album', sg.album,
+    'coverMd5', sg.cover_md5, 'duration', sg.duration, 'explicit', sg.explicit,
+    'hasPreview', sg.preview_url is not null, 'deezerUrl', sg.deezer_url,
+    'links', sg.links || jsonb_build_object('deezer', sg.deezer_url),
+    'linksResolved', sg.links_source = 'songlink',
+    'linksPending', sg.links_source = 'deezer' and ${songLinksEnabled()})
+  from songs sg where sg.id = ${id}
+)`;
+
 export const postFields = {
   id: posts.id,
   parentId: posts.parentId,
   content: posts.content,
   gif: posts.gif,
   voice: posts.voice,
+  get song() {
+    return songSql(sql`${posts.songId}`);
+  },
   imageIds: posts.imageIds,
   images: imageMetaSql(sql`${posts.imageIds}`),
   createdAt: posts.createdAt,
@@ -95,6 +123,7 @@ export type QuotedPost = {
   id: string;
   content: string;
   gif: { url: string; title: string } | null;
+  song: PostSong | null;
   imageIds: string[];
   images: PostImageMeta[];
   createdAt: string;
@@ -113,7 +142,7 @@ export const quoteSelection = {
   quote: sql<PostQuote | null>`case when ${posts.isQuote} then (
     coalesce((
       select jsonb_build_object('state', 'available', 'post', jsonb_build_object(
-        'id', q.id, 'content', q.content, 'gif', q.gif, 'imageIds', q.image_ids,
+        'id', q.id, 'content', q.content, 'gif', q.gif, 'song', ${songSql(sql`q.song_id`)}, 'imageIds', q.image_ids,
         'images', ${imageMetaSql(sql`q.image_ids`)},
         'createdAt', q.created_at, 'editedAt', q.edited_at, 'parentId', q.parent_id,
         'pollTitle', q.poll->>'title', 'isQuote', q.is_quote,

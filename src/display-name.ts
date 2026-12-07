@@ -5,12 +5,12 @@ export const blockCharLimit = 4;
 export const combiningMarkRunLimit = 3;
 
 // Letters and digits in any script (Latin, Cyrillic, CJK, ...), the combining
-// marks some scripts need, spaces, hyphens, apostrophes (' and ’), and a few "█".
-const allowedName = /^[\p{L}\p{M}\p{N} '’\-█]+$/u;
+// marks some scripts need, spaces, hyphens, underscores, apostrophes (' and ’), and a few "█".
+const allowedName = /^[\p{L}\p{M}\p{N} '’\-_█]+$/u;
 // Characters that render as nothing, e.g. Hangul fillers (U+3164), which are
 // classed as letters and would otherwise make a blank-looking name valid.
 const invisible = /\p{Default_Ignorable_Code_Point}/u;
-// A name must show at least one real letter or digit, not just "-", "'" or "█".
+// A name must show at least one real letter or digit, not just "-", "_", "'" or "█".
 const visibleLetterOrDigit = /[\p{L}\p{N}]/u;
 // Combining marks must follow a base character, and long stacks ("zalgo") are out.
 const leadingMark = /^\p{M}/u;

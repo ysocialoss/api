@@ -14,23 +14,25 @@ const descriptions = {
   voice_chat_invite: () => "invited you to a voice chat",
 };
 
-export function notificationPreview(content: string, hasGif = false, hasVoice = false) {
+export function notificationPreview(content: string, hasGif = false, hasVoice = false, hasSong = false) {
   const text = content.replace(/\s+/gu, " ").trim();
   if (!text && hasVoice) return "Voice message";
   if (!text && hasGif) return "GIF";
+  if (!text && hasSong) return "Song";
   const characters = Array.from(graphemes.segment(text), (part) => part.segment);
   return characters.length > 160
     ? `${characters.slice(0, 159).join("")}…`
     : text;
 }
 
-export function pushNotificationContent({ notification, actor, content, hideContent, hasGif, hasVoice, onReply = false, group = null }: {
+export function pushNotificationContent({ notification, actor, content, hideContent, hasGif, hasVoice, hasSong = false, onReply = false, group = null }: {
   notification: Pick<typeof notifications.$inferSelect, "id" | "kind" | "conversationId" | "postId" | "recipientId">;
   actor: { displayName: string; handle: string; avatarUrl: string | null };
   content: string | null;
   hideContent: boolean;
   hasGif: boolean;
   hasVoice: boolean;
+  hasSong?: boolean;
   onReply?: boolean;
   /** The group's name ("" when unnamed) for group chats, null for direct chats. */
   group?: string | null;
@@ -50,7 +52,7 @@ export function pushNotificationContent({ notification, actor, content, hideCont
   }
   const summary = `${actor.displayName || actor.handle} ${descriptions[kind](onReply ? "reply" : "post")}`;
   const preview = !hideContent && (kind === "reply" || kind === "mention") && content !== null
-    ? notificationPreview(content, hasGif, hasVoice)
+    ? notificationPreview(content, hasGif, hasVoice, hasSong)
     : null;
   return {
     ...base,

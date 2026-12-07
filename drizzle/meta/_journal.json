@@ -633,38 +633,80 @@
       "breakpoints": true
     },
     {
-      "idx": 96,
+      "idx": 90,
       "version": "7",
-      "when": 1795974000000,
-      "tag": "0096_voice_chats",
+      "when": 1795800850000,
+      "tag": "0090_app_login",
       "breakpoints": true
     },
     {
-      "idx": 97,
+      "idx": 91,
       "version": "7",
-      "when": 1795974100000,
-      "tag": "0097_voice_chat_moderation",
+      "when": 1795800900000,
+      "tag": "0091_songs",
       "breakpoints": true
     },
     {
-      "idx": 98,
+      "idx": 92,
       "version": "7",
-      "when": 1795974200000,
-      "tag": "0098_audio_uploads",
+      "when": 1795887300000,
+      "tag": "0092_song_link_queue",
       "breakpoints": true
     },
     {
-      "idx": 99,
+      "idx": 93,
       "version": "7",
-      "when": 1795974300000,
-      "tag": "0099_rate_limits",
+      "when": 1795973700000,
+      "tag": "0093_app_settings",
+      "breakpoints": true
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1795973800000,
+      "tag": "0094_invite_revocation",
       "breakpoints": true
     },
     {
       "idx": 100,
       "version": "7",
       "when": 1795974400000,
-      "tag": "0100_app_login",
+      "tag": "0100_events",
+      "breakpoints": true
+    },
+    {
+      "idx": 101,
+      "version": "7",
+      "when": 1795974500000,
+      "tag": "0101_voice_chats",
+      "breakpoints": true
+    },
+    {
+      "idx": 102,
+      "version": "7",
+      "when": 1795974600000,
+      "tag": "0102_voice_chat_moderation",
+      "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1795974700000,
+      "tag": "0103_audio_uploads",
+      "breakpoints": true
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1795974800000,
+      "tag": "0104_rate_limits",
+      "breakpoints": true
+    },
+    {
+      "idx": 105,
+      "version": "7",
+      "when": 1795974900000,
+      "tag": "0105_app_login",
       "breakpoints": true
     }
   ]

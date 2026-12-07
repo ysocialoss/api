@@ -5,7 +5,7 @@ import { displayNameSchema, displayNameOr } from "../src/display-name.ts";
 const ok = (value) => displayNameSchema.safeParse(value);
 
 test("accepts ordinary names in any script", () => {
-  for (const name of ["Ada", "José Ñúñez", "O’Brien", "Jean-Luc", "李小龙", "Тоня", "R2D2", "Ana █"])
+  for (const name of ["Ada", "José Ñúñez", "O’Brien", "Jean-Luc", "李小龙", "Тоня", "R2D2", "Ana █", "snake_case", "_ada_", "Ada_Lovelace 2"])
     assert.equal(ok(name).success, true, name);
 });
 
@@ -14,7 +14,7 @@ test("normalizes whitespace", () => {
 });
 
 test("rejects names that look empty", () => {
-  for (const name of ["", "   ", "ㅤ", "ㅤㅤ", "ᅟᅠ", "ﾠ", "Adaㅤ", "-", "' -", "██", "́́", "a​b"])
+  for (const name of ["", "   ", "ㅤ", "ㅤㅤ", "ᅟᅠ", "ﾠ", "Adaㅤ", "-", "_", "__", "_ -_", "' -", "██", "́́", "a​b"])
     assert.equal(ok(name).success, false, JSON.stringify(name));
 });
 

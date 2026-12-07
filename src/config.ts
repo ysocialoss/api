@@ -13,6 +13,9 @@ export const env = z
     KLIPY_API_KEY: z.string().optional(),
     TRANSLATE_URL: blank(z.url({ protocol: /^https?$/ })),
     TRANSLATE_API_KEY: blank(z.string()),
+    SONGLINK_API_KEY: blank(z.string()),
+    SONGLINK_REQUESTS_PER_MINUTE: z.coerce.number().int().min(1).max(600).default(2),
+    DEEZER_REQUESTS_PER_WINDOW: z.coerce.number().int().min(2).max(1000).default(15),
     NSFW_CHECK_URL: z.url({ protocol: /^https?$/ }).optional(),
     R2: z.preprocess(() => process.env, r2ConfigSchema),
     PUSH: z.preprocess(() => process.env, pushConfigSchema),
@@ -40,10 +43,11 @@ export const env = z
       .string()
       .default("")
       .transform((value) => value.split(",").map((uri) => uri.trim()).filter(Boolean))
-      .pipe(z.array(z.string().refine((uri) => URL.canParse(uri) && !new URL(uri).search && !new URL(uri).hash, {
-        message: "APP_REDIRECT_URIS entries must be URLs without query or fragment",
-      }))),
-    INVITES_PER_USER: z.coerce.number().int().min(0).max(1000).default(3),
+      .pipe(z.array(z.url().refine((uri) => {
+        const url = new URL(uri);
+        return !["javascript:", "data:", "file:"].includes(url.protocol) && !url.search && !url.hash;
+      }, { message: "APP_REDIRECT_URIS entries must be app URLs without query or fragment" }))),
+    INVITES_PER_USER: z.coerce.number().int().min(0).max(1000).default(5),
     CNS_CLIENT_ID: z.string().min(1).default("ysocial"),
     CNS_DISCOVERY_URL: z
       .url()

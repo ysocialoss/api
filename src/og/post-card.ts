@@ -16,7 +16,9 @@ function card(post: OgPost, avatar: string | null): Node[] {
         ? "Shared a GIF"
         : post.voice
           ? "Voice message"
-          : `${post.parentId ? "Reply" : "Post"} by @${post.author.handle}`);
+          : post.song
+            ? excerpt(stripUnrenderable(`${post.song.title} by ${post.song.artist}`), 150)
+            : `${post.parentId ? "Reply" : "Post"} by @${post.author.handle}`);
   return [
     h(
       "div",

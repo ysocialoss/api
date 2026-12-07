@@ -30,13 +30,13 @@ export async function collectExport(userId: string) {
     "identity.json": await rows(sql`select issuer, subject, username, display_name, picture, profile_synced_at from auth_identities where user_id = ${id}`),
     "sessions.json": await rows(sql`select s.expires_at from auth_sessions s join auth_identities i on i.id = s.identity_id where i.user_id = ${id}`),
     "posts.json": await rows(sql`
-      select p.id, p.parent_id, p.quoted_post_id, p.is_quote, p.content, p.gif, p.voice, p.image_ids, p.poll,
+      select p.id, p.parent_id, p.quoted_post_id, p.is_quote, p.content, p.gif, p.voice, p.song_id, p.image_ids, p.poll,
         p.created_at, p.edited_at, p.hidden_at,
         coalesce((select json_agg(json_build_object('content', e.content, 'version_at', e.version_at) order by e.version_at)
           from post_edits e where e.post_id = p.id), '[]') as edits,
         coalesce((select json_agg(t.topic) from post_topics t where t.post_id = p.id), '[]') as topics
       from posts p where p.author_id = ${id} order by p.created_at`),
-    "drafts.json": await rows(sql`select id, content, gif, poll, image_ids, created_at, updated_at from post_drafts where user_id = ${id} order by created_at`),
+    "drafts.json": await rows(sql`select id, content, gif, poll, song_id, image_ids, created_at, updated_at from post_drafts where user_id = ${id} order by created_at`),
     "invites.json": {
       created: await rows(sql`select i.created_at, i.expires_at, i.redeemed_at, u.handle as redeemed_by_handle from invites i left join users u on u.id = i.redeemed_by where i.inviter_id = ${id} order by i.created_at`),
       invitedBy: await rows(sql`select u.handle, i.redeemed_at from invites i join users u on u.id = i.inviter_id where i.redeemed_by = ${id}`),
@@ -58,6 +58,10 @@ export async function collectExport(userId: string) {
     "connections.json": await rows(sql`select provider, external_id, username, display_name, profile_url, display_on_profile, created_at from connections where user_id = ${id}`),
     "github.json": await rows(sql`select github_id, login, contribution_count, display_on_profile, checked_at from github_connections where user_id = ${id}`),
     "domains.json": await rows(sql`select domain, verified_at, display_on_profile, created_at from user_domains where user_id = ${id}`),
+    "events.json": {
+      submissions: await rows(sql`select s.id, e.slug as event, s.status, s.data, s.feedback, s.created_at, s.updated_at from event_submissions s join events e on e.id = s.event_id where s.user_id = ${id} order by s.created_at`),
+      votes: await rows(sql`select e.slug as event, v.submission_id, v.created_at from event_votes v join events e on e.id = v.event_id where v.user_id = ${id} order by v.created_at`),
+    },
     "social.json": {
       following: await rows(sql`select u.handle, f.created_at from user_follows f join users u on u.id = f.following_id where f.follower_id = ${id}`),
       followers: await rows(sql`select u.handle, f.created_at from user_follows f join users u on u.id = f.follower_id where f.following_id = ${id}`),
@@ -107,6 +111,7 @@ export async function collectExport(userId: string) {
   const keys = new Set<string>();
   for (const key of [profile.avatar_key, profile.banner_key]) if (typeof key === "string") keys.add(key);
   for (const { key } of await rows(sql`select key from avatar_history where user_id = ${id}`)) keys.add(key as string);
+  for (const { key } of await rows(sql`select object_key as key from event_submission_images where uploader_id = ${id} and submission_id is not null`)) keys.add(key as string);
   for (const { key } of await rows(sql`select voice->>'key' as key from posts where author_id = ${id} and voice is not null`))
     if (typeof key === "string") keys.add(key);
   const missing: string[] = [];
@@ -123,7 +128,7 @@ export async function collectExport(userId: string) {
     "ysocial data export (GDPR Art. 15 and 20)",
     `Created: ${new Date().toISOString()}`,
     "All JSON files are UTF-8. Timestamps are ISO 8601 in UTC.",
-    "media/ holds your post images, avatars, banner, voice notes and audio files.",
+    "media/ holds your post images, event submission images, avatars, banner, voice notes and audio files.",
     missing.length ? `These media files could not be read right now: ${missing.join(", ")}` : "",
   ].filter(Boolean).join("\n");
   return { files, media };

@@ -20,6 +20,11 @@ docker run --rm --network ysocial --env-file ./api/.env ysocial-api-migrate
 docker run -d --name api --network ysocial --env-file ./api/.env ysocial-api
 ```
 
+Drizzle only applies migrations whose journal timestamp is newer than the newest applied one. A
+migration merged later with an older timestamp would be skipped without any error, so the migrate
+step refuses to run and names the timestamps when it finds one. Give new migrations a timestamp
+above every existing entry in `drizzle/meta/_journal.json`.
+
 The API listens on port 3100 and runs as the unprivileged `node` user. The runtime
 image contains production dependencies only. The separate `migrate` target
 includes Drizzle Kit and migration files. Environment files stay outside both
@@ -77,6 +82,38 @@ runs on its own server rather than behind Cloudflare Tunnel. Every 10 seconds th
 syncs participant counts, ends chats that have been empty for 30 seconds, ends chats whose
 post was hidden or whose host was banned, and removes banned accounts from rooms.
 
+# Image placeholders
+
+Post images carry their size and a blurhash. Migration `0086_post_image_metadata` only adds the
+columns, so images stored before it have none. Every pod runs a background worker that fills them in
+one image at a time (a few seconds apart, rechecking every six hours), reading the bytes from R2 or
+from the database row. `pnpm storage:backfill-image-meta` runs the same work once from a shell, and
+`--dry-run` only counts the images that are still missing.
+
+# Songs
+
+Posts can carry a song. Search, metadata, cover art and previews come from the public Deezer
+API, which needs no key. Browsers never contact Deezer: the API proxies covers
+(`/api/songs/covers/:hash`) and previews (`/api/songs/:id/preview`), so the CSP stays at
+`media-src 'self'`. A song is stored in Postgres when it is picked, so every pod and every later
+viewer reads the same row instead of calling Deezer again. Preview URLs expire after about 15
+minutes and are refreshed on demand.
+
+Outbound HTTPS must be allowed to `api.deezer.com`, `cdn-images.dzcdn.net`,
+`cdnt-preview.dzcdn.net` and, with a key, `api.odesli.co`. Deezer allows 50 requests per 5
+seconds per IP, so each pod spends at most `DEEZER_REQUESTS_PER_WINDOW` (default 15) of them.
+
+Links to other streaming services come from the Odesli (Songlink) `/matches` endpoint and need
+`SONGLINK_API_KEY`. Only songs that a post uses are looked up, one at a time, newest first, by a
+worker that every pod runs. The pods share one request budget (`SONGLINK_REQUESTS_PER_MINUTE`,
+default 2) through the `api_quotas` table, so adding pods never exceeds the key's limit. A song
+with the same ISRC as one that is already resolved reuses its links without a request. On a 429
+the whole fleet pauses for the time in `Retry-After` (at least a minute, at most two hours) and
+the song is tried again afterwards; outages back off from five minutes to six hours. Until the
+links arrive the web client hides the services row, then shows it. Without a key only Deezer is
+linked. Services that Odesli does not return for any of our songs (Qobuz, Spinrilla, Google Play)
+are not supported.
+
 # Error codes
 
 The API responds with a machine-readable error string, such as `invalid_content`
@@ -105,6 +142,8 @@ When you add an API error string, add it there too, in the matching range.
 | YS-1007 | `invalid_provider_identity` | The identity returned by the sign-in provider was not valid. |
 | YS-1008 | `login_not_configured` | The sign-in provider is not configured on the server. |
 | YS-1009 | `provider_unavailable` | The sign-in provider could not be reached. |
+| YS-1010 | `invalid_app_login` | A native app sign-in used a redirect URI that is not registered or a malformed code challenge. |
+| YS-1011 | `invalid_login_code` | The one-time app sign-in code was wrong, expired, already used, or did not match its code verifier. |
 
 ## 2xxx: Posts
 
@@ -193,6 +232,38 @@ When you add an API error string, add it there too, in the matching range.
 | --- | --- | --- |
 | YS-7001 | `route_not_found` | No route matches the request (HTTP 404). |
 | YS-7002 | `unexpected_response` | The API response did not match what the client expected. |
+
+## 8xxx: Events
+
+| Code | Error string | Meaning |
+| --- | --- | --- |
+| YS-8001 | `event_not_found` | The event does not exist or is not public. |
+| YS-8002 | `event_closed` | The event is archived and no longer accepts changes. |
+| YS-8003 | `event_slug_taken` | An event already uses this address. |
+| YS-8004 | `invalid_event` | The event details failed validation. |
+| YS-8005 | `invalid_event_stages` | The stage schedule is not valid, for example overlapping or ending before it starts. |
+| YS-8006 | `event_needs_stages` | An event needs at least one stage before it can be published. |
+| YS-8007 | `event_fields_locked` | Entries already exist, so existing form fields cannot be removed or changed to another type. |
+| YS-8008 | `invalid_event_asset` | The cover image does not belong to this event. |
+| YS-8009 | `event_not_deletable` | Only draft events without entries can be deleted. |
+| YS-8010 | `gallery_not_open` | The entries are not public at this stage of the event. |
+| YS-8011 | `submissions_closed` | The event is not accepting entries right now. |
+| YS-8012 | `voting_closed` | The event is not open for voting right now. |
+| YS-8013 | `submission_limit_reached` | The per-person entry limit for this event was reached. |
+| YS-8014 | `submission_not_found` | The entry does not exist or does not belong to the caller. |
+| YS-8015 | `submission_withdrawn` | The entry was withdrawn and cannot be changed. |
+| YS-8016 | `submission_locked` | The entry can no longer be withdrawn because voting has started. |
+| YS-8017 | `invalid_event_submission` | The entry does not match the event's form. |
+| YS-8018 | `invalid_event_image` | An image in the entry was not uploaded by the caller for this event. |
+| YS-8019 | `event_image_not_found` | The event image does not exist or is not visible to the caller. |
+| YS-8020 | `event_image_limit` | Too many uploaded images are waiting to be used in an entry. |
+| YS-8021 | `vote_limit_reached` | The caller has used all their votes in this event. |
+| YS-8022 | `own_submission` | Entries cannot be voted for by their author. |
+| YS-8023 | `account_too_new` | The account is too new to take part in this event. |
+| YS-8024 | `results_not_published` | The results have not been published yet. |
+| YS-8025 | `invalid_review` | The review decision is not valid. |
+| YS-8026 | `feedback_required` | Rejecting an entry needs a reason that is shown to its author. |
+| YS-8027 | `invalid_results` | The list of winners is not valid. |
 
 ## 94xx: Voice chats
 
