@@ -24,6 +24,7 @@ import search from "./search.ts";
 import paints from "./paints.ts";
 import advent from "./advent.ts";
 import celebrations from "./celebrations.ts";
+import eventRoutes from "./events.ts";
 import dms from "./dms.ts";
 import voiceChats, { startVoiceChatSweeper, voiceChatWebhooks } from "./voice-chats.ts";
 import { attachDmSocket } from "./dm-socket.ts";
@@ -41,8 +42,11 @@ import ipaddr from "ipaddr.js";
 import { isIP } from "node:net";
 import dataExport from "./data-export.ts";
 import gifMedia from "./gif-media.ts";
+import songs from "./songs.ts";
 import { userModeration } from "./moderation.ts";
 import { startRetention } from "./retention.ts";
+import { startSongLinks } from "./song-link-queue.ts";
+import { startImageMetadataBackfill } from "./storage/image-metadata-backfill.ts";
 import blocks from "./blocks.ts";
 import inviteRoutes from "./invites.ts";
 import auth from "./auth.ts";
@@ -108,6 +112,7 @@ app.use("/api/legal", legal);
 app.use("/api/contact", contact);
 app.use("/api/me", dataExport);
 app.use("/api/gifs", gifMedia);
+app.use("/api/songs", songs);
 app.use("/api/moderation", userModeration);
 app.use("/api/post-images", postImages);
 app.use("/api/drafts", postDrafts);
@@ -122,6 +127,7 @@ app.use("/api/profiles", profiles);
 app.use("/api/paints", paints);
 app.use("/api/advent", advent);
 app.use("/api/celebrations", celebrations);
+app.use("/api/events", eventRoutes);
 app.use("/api/github", github);
 app.use("/api/connections", connectionRoutes);
 app.use("/api/domains", domainRoutes);
@@ -183,6 +189,8 @@ if (import.meta.main) {
   let stopGithubRefresh = () => {};
   let stopRetention = () => {};
   let stopVoiceChatSweeper = () => {};
+  let stopSongLinks = () => {};
+  let stopImageMetadata = () => {};
   const stopMemoryMonitor = startMemoryMonitor();
   const server = app.listen(env.PORT, () =>
     console.info(`API listening on port ${env.PORT}`),
@@ -205,6 +213,8 @@ if (import.meta.main) {
       stopGithubRefresh();
       stopRetention();
       stopVoiceChatSweeper();
+      stopSongLinks();
+      stopImageMetadata();
       stopMemoryMonitor();
       setTimeout(() => {
         server.close(() => { void pool.end(); });
@@ -230,6 +240,10 @@ if (import.meta.main) {
       to_regclass('public.voice_chats') IS NOT NULL AND
       to_regclass('public.voice_chat_invitees') IS NOT NULL AND
       to_regclass('public.voice_chat_kick_votes') IS NOT NULL AND
+      to_regclass('public.songs') IS NOT NULL AND
+      to_regclass('public.api_quotas') IS NOT NULL AND
+      EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'posts' AND column_name = 'song_id') AND
+      EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'post_drafts' AND column_name = 'song_id') AND
       EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('public.posts') AND tgname = 'posts_voice_cleanup' AND tgenabled IN ('O', 'A')) AND
       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'dm_attachments' AND column_name = 'object_key' AND is_nullable = 'NO') AND
       EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('public.dm_attachments') AND tgname = 'dm_attachments_object_cleanup' AND tgenabled IN ('O', 'A')) AND
@@ -268,6 +282,8 @@ if (import.meta.main) {
       to_regclass('public.auth_sessions') IS NOT NULL AND
       to_regclass('public.auth_identities') IS NOT NULL AND
       to_regclass('public.oauth_transactions') IS NOT NULL AND
+      EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'oauth_transactions' AND column_name = 'app_redirect') AND
+      to_regclass('public.app_login_codes') IS NOT NULL AND
       to_regclass('public.connections') IS NOT NULL AND
       to_regclass('public.connection_link_attempts') IS NOT NULL AND
       to_regclass('public.user_domains') IS NOT NULL AND
@@ -306,6 +322,8 @@ if (import.meta.main) {
     stopGithubRefresh = startGithubRefresh();
     stopRetention = startRetention();
     stopVoiceChatSweeper = startVoiceChatSweeper();
+    stopSongLinks = startSongLinks();
+    stopImageMetadata = startImageMetadataBackfill();
     startupReady = true;
   } catch (error) {
     if (!shutdown.signal.aborted) {

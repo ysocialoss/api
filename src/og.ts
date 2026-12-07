@@ -1,15 +1,19 @@
 import { Router } from "express";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
+import { slugSchema } from "./event-schema.ts";
 import { AuthError } from "./auth/provider.ts";
 import { env } from "./config.ts";
 import { db } from "./db/index.ts";
-import { userHandles, users } from "./db/schema.ts";
+import { events, userHandles, users } from "./db/schema.ts";
 import { findPost } from "./posts.ts";
 import { avatarDataUri, renderPostCard } from "./og/post-card.ts";
 import { renderProfileCard } from "./og/profile-card.ts";
+import { eventMeta } from "./og/event-meta.ts";
+import { renderEventCard } from "./og/event-card.ts";
 import { PngCache } from "./og/png-cache.ts";
 import {
+  excerpt,
   metaPage,
   postMeta,
   postSummary,
@@ -122,6 +126,42 @@ router.get("/profiles/:handle", async (req, res) => {
     .set("Cache-Control", "public, max-age=60")
     .type("html")
     .send(metaPage(profileMeta(profile, env.APP_ORIGIN), profileSummary(profile)));
+});
+
+const eventCache = new PngCache(100, 16 * 1024 * 1024, cacheMs);
+
+async function findOgEvent(slugInput: string) {
+  const slug = slugSchema.safeParse(slugInput);
+  if (!slug.success) throw new AuthError(404, "event_not_found");
+  const [event] = await db.select().from(events)
+    .where(and(eq(events.slug, slug.data), inArray(events.visibility, ["published", "archived"])));
+  if (!event) throw new AuthError(404, "event_not_found");
+  return event;
+}
+
+router.get("/events/:slug.png", async (req, res) => {
+  const slug = req.params.slug;
+  let png = eventCache.get(slug);
+  if (!png) {
+    const event = await findOgEvent(slug);
+    png = await renderEventCard({
+      title: event.title,
+      tagline: event.tagline,
+    });
+    eventCache.set(slug, png);
+  }
+  res
+    .set({ "Cache-Control": "public, max-age=300, s-maxage=3600", "X-Content-Type-Options": "nosniff" })
+    .type("image/png")
+    .send(png);
+});
+
+router.get("/events/:slug", async (req, res) => {
+  const event = await findOgEvent(req.params.slug);
+  res
+    .set("Cache-Control", "public, max-age=60")
+    .type("html")
+    .send(metaPage(eventMeta(event, env.APP_ORIGIN), event.tagline || excerpt(event.description, 300)));
 });
 
 export default router;

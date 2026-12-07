@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node src/app.ts",
     "dev": "node --inspect --watch-path=./ src/app.ts",
+    "dev:fakes": "R2_ACCOUNT_ID=00000000000000000000000000000000 R2_BUCKET=dev-fake-r2 R2_ACCESS_KEY_ID=dev R2_SECRET_ACCESS_KEY=dev node --import ./scripts/dev-fakes.mjs --watch-path=./ src/app.ts",
     "typecheck": "tsc --noEmit",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",

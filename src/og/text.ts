@@ -5,6 +5,7 @@ export type OgPost = {
   poll: { title: string } | null;
   gif: unknown | null;
   voice: unknown | null;
+  song?: { title: string; artist: string } | null;
   author: { handle: string; displayName: string };
 };
 
@@ -47,6 +48,7 @@ export function postSummary(post: OgPost) {
   if (post.poll) return `Poll: ${excerpt(post.poll.title, 150)}`;
   if (post.gif) return "Shared a GIF";
   if (post.voice) return "Voice message";
+  if (post.song) return `Song: ${excerpt(`${post.song.title} by ${post.song.artist}`, 150)}`;
   return `${post.parentId ? "Reply" : "Post"} by @${post.author.handle} on ysocial`;
 }
 

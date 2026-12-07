@@ -10,7 +10,7 @@ import {
   pushSubscriptions,
   users,
 } from "./db/schema.ts";
-import { cookie, readViewerId, requireApprovedUser, requireUser } from "./auth/request.ts";
+import { sessionToken, readViewerId, requireApprovedUser, requireUser } from "./auth/request.ts";
 import { hash } from "./auth/secrets.ts";
 import { AuthError } from "./auth/provider.ts";
 import { env } from "./config.ts";
@@ -101,6 +101,7 @@ router.get("/", async (req, res) => {
       chatPreview: sql<boolean>`not ${hideContent}::boolean and ${notifications.kind} = 'dm_message'`,
       hasGif: sql<boolean>`${posts.gif} IS NOT NULL`,
       hasVoice: sql<boolean>`${posts.voice} IS NOT NULL`,
+      hasSong: sql<boolean>`${posts.songId} IS NOT NULL`,
       onReply: sql<boolean>`${posts.parentId} IS NOT NULL`,
       imageIds: sql<string[]>`case when ${hideContent}::boolean or ${posts.imageIds} is null then '{}'::uuid[] else ${posts.imageIds} end`,
       readAt: notifications.readAt,
@@ -138,12 +139,12 @@ router.get("/", async (req, res) => {
   const page = rows.slice(0, 20),
     last = page.at(-1);
   res.json({
-    notifications: page.map(({ hasGif, hasVoice, ...row }) => ({
+    notifications: page.map(({ hasGif, hasVoice, hasSong, ...row }) => ({
       ...row,
       kind: row.kind === "voice_chat_invite" && !voiceChatKinds
         ? "mention"
         : extendedKinds ? row.kind : legacyKind(row.kind),
-      preview: row.preview === null ? null : notificationPreview(row.preview, hasGif, hasVoice),
+      preview: row.preview === null ? null : notificationPreview(row.preview, hasGif, hasVoice, hasSong),
     })),
     unreadCount: count.value,
     hideContent,
@@ -230,7 +231,7 @@ router.get("/push", async (req, res) => {
           and(
             eq(pushSubscriptions.endpoint, endpoint.data),
             eq(pushSubscriptions.userId, userId),
-            eq(pushSubscriptions.sessionHash, hash(cookie(req, "session"))),
+            eq(pushSubscriptions.sessionHash, hash(sessionToken(req))),
           ),
         )
     : [];
@@ -259,7 +260,7 @@ router.put("/push", async (req, res) => {
   const { endpoint, keys } = input.data;
   const values = {
     userId: user.id,
-    sessionHash: hash(cookie(req, "session")),
+    sessionHash: hash(sessionToken(req)),
     endpoint,
     ...keys,
   };
@@ -299,7 +300,7 @@ router.patch("/push/mute", async (req, res) => {
         and(
           eq(pushSubscriptions.endpoint, endpoint),
           eq(pushSubscriptions.userId, user.id),
-          eq(pushSubscriptions.sessionHash, hash(cookie(req, "session"))),
+          eq(pushSubscriptions.sessionHash, hash(sessionToken(req))),
         ),
       )
       .returning({

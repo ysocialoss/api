@@ -5,7 +5,9 @@ import { AuthError } from "./auth/provider.ts";
 import { requireAdminWrite, requireStaff, requireStaffWrite } from "./admin-access.ts";
 import adminActivity from "./admin-activity.ts";
 import adminChangelog from "./admin-changelog.ts";
+import adminFeatures from "./admin-features.ts";
 import adminSystem from "./admin-system.ts";
+import adminQueues from "./admin-queues.ts";
 import adminReports, { openReportCount } from "./admin-reports.ts";
 import { db } from "./db/index.ts";
 import { authIdentities, githubConnections, invites, moderationActivity, pollVotes, postImageFlags, postImages, posts, userRole, users } from "./db/schema.ts";
@@ -26,7 +28,7 @@ import { hasTooManyBlankLines } from "./blank-lines.ts";
 import { imageFlagCutoff, maxPostImages, postImageUploadBody, processPostImage, savePostImage, sendPostImage, storedImage } from "./post-images.ts";
 import { stageAvatarUpload, stageBannerUpload } from "./storage/profile-upload.ts";
 import { randomUUID } from "node:crypto";
-import { effectiveInviteAllowance, inviteUsage } from "./invites.ts";
+import { effectiveInviteAllowance, inviteUsage, standardInviteAllowance } from "./invites.ts";
 
 const router = Router();
 router.use((_req, res, next) => {
@@ -34,6 +36,7 @@ router.use((_req, res, next) => {
   next();
 });
 
+router.use("/queues", adminQueues);
 router.use("/reports", adminReports);
 router.use("/appeals", adminAppeals);
 router.use("/safety", adminSafety);
@@ -41,6 +44,7 @@ router.use("/contact", adminContact);
 router.use("/activity", adminActivity);
 router.use("/system", adminSystem);
 router.use("/changelog", adminChangelog);
+router.use("/features", adminFeatures);
 
 router.get("/session", async (req, res) => {
   await requireStaff(req);
@@ -94,6 +98,7 @@ const postFields = {
   author: users.handle,
   content: posts.content,
   gif: posts.gif,
+  song: sql<{ id: number; title: string; artist: string; coverMd5: string | null } | null>`(select jsonb_build_object('id', sg.id, 'title', sg.title, 'artist', sg.artist, 'coverMd5', sg.cover_md5) from songs sg where sg.id = ${posts.songId})`,
   imageIds: posts.imageIds,
   voiceUrl: sql<string | null>`${posts.voice}->>'url'`,
   voiceKind: sql<"voice" | "audio" | null>`case when ${posts.voice} is null then null else coalesce(${posts.voice}->>'kind', 'voice') end`,
@@ -161,14 +166,15 @@ router.get("/user/:id", async (req, res) => {
     updatedAt: users.updatedAt,
   }).from(users).leftJoin(githubConnections, eq(githubConnections.userId, users.id)).where(eq(users.id, id));
   if (!user) throw new AuthError(404, "user_not_found");
-  const [[allowanceRow], used, [invitedBy]] = await Promise.all([
+  const [[allowanceRow], used, [invitedBy], standard] = await Promise.all([
     db.select({ override: users.inviteAllowance }).from(users).where(eq(users.id, id)),
     inviteUsage(db, id),
     db.select({ id: users.id, handle: users.handle }).from(invites)
       .innerJoin(users, eq(users.id, invites.inviterId)).where(eq(invites.redeemedBy, id)),
+    standardInviteAllowance(db),
   ]);
   const override = allowanceRow?.override ?? null;
-  const allowance = effectiveInviteAllowance(override);
+  const allowance = effectiveInviteAllowance(override, standard);
   res.json({
     ...formatUser(user), kind: "user",
     invites: { allowance, override, used, remaining: Math.max(0, allowance - used), invitedBy: invitedBy ?? null },
@@ -585,7 +591,7 @@ router.post("/posts/:id/attachments/images{/:imageId}", async (req, res, next) =
 router.delete("/posts/:id/attachments/:kind{/:imageId}", async (req, res) => {
   const viewer = await requireAdminWrite(req);
   const id = z.uuid().safeParse(req.params.id);
-  const kind = z.enum(["gif", "voice", "images", "all"]).safeParse(req.params.kind);
+  const kind = z.enum(["gif", "voice", "song", "images", "all"]).safeParse(req.params.kind);
   const image = postImageId.optional().safeParse(req.params.imageId);
   if (!id.success || !kind.success || !image.success || (image.data && kind.data !== "images"))
     throw new AuthError(404, "attachment_not_found");
@@ -601,6 +607,7 @@ router.delete("/posts/:id/attachments/:kind{/:imageId}", async (req, res) => {
       authorId: posts.authorId,
       gif: posts.gif,
       voice: posts.voice,
+      songId: posts.songId,
       imageIds: posts.imageIds,
       hasPoll: sql<boolean>`${posts.poll} is not null`,
       hasText: sql<boolean>`${posts.content} ~ '[^[:space:]]'`,
@@ -609,13 +616,14 @@ router.delete("/posts/:id/attachments/:kind{/:imageId}", async (req, res) => {
     const clearAll = attachmentKind === "all";
     const removeGif = clearAll || attachmentKind === "gif";
     const removeVoice = clearAll || attachmentKind === "voice";
+    const removeSong = clearAll || attachmentKind === "song";
     const removeImages = clearAll || attachmentKind === "images";
     const remainingImages = !removeImages ? post.imageIds : imageId ? post.imageIds.filter((id) => id !== imageId) : [];
     const hasAttachment = (removeGif && post.gif) || (removeVoice && post.voice) ||
-      remainingImages.length < post.imageIds.length || (clearAll && post.hasPoll);
+      (removeSong && post.songId !== null) || remainingImages.length < post.imageIds.length || (clearAll && post.hasPoll);
     if (!hasAttachment) return;
     const keepsAttachment = (!clearAll && post.hasPoll) || (!removeGif && post.gif) ||
-      (!removeVoice && post.voice) || remainingImages.length > 0;
+      (!removeVoice && post.voice) || (!removeSong && post.songId !== null) || remainingImages.length > 0;
     if (!post.hasText && !keepsAttachment)
       throw new AuthError(409, "attachment_required");
     if (!ground) throw new AuthError(400, "ground_required");
@@ -623,6 +631,7 @@ router.delete("/posts/:id/attachments/:kind{/:imageId}", async (req, res) => {
     const fields = {
       gif: removeGif ? null : undefined,
       voice: removeVoice ? null : undefined,
+      songId: removeSong ? null : undefined,
       imageIds: removeImages ? remainingImages : undefined,
       poll: clearAll ? null : undefined,
     };
@@ -642,7 +651,7 @@ router.delete("/posts/:id/attachments/:kind{/:imageId}", async (req, res) => {
       actorId: viewer.id, actorHandle: actor.handle, targetId: id.data,
       targetHandle: author?.handle ?? "",
       action: imageId ? "removeImage" :
-        { all: "clearAttachments", gif: "removeGif", voice: "removeVoice", images: "removeImages" }[attachmentKind],
+        { all: "clearAttachments", gif: "removeGif", voice: "removeVoice", song: "removeSong", images: "removeImages" }[attachmentKind],
     });
     await publishLiveChange(tx, await affectedPostIds(tx, id.data));
     return key;
@@ -807,15 +816,18 @@ router.get("/badge-options", async (req, res) => {
 });
 
 const badgeKey = z.enum(badgeKeys);
+const badgeTooltip = z.string().trim().max(80).refine((value) => !value.includes("\u0000")).nullable().optional();
+const tooltipFits = (value: { key: BadgeKey; tooltip?: string | null }) => !value.tooltip || value.key === "event-winner";
 const badgeChange = z.discriminatedUnion("action", [
-  z.strictObject({ action: z.literal("add"), key: badgeKey }),
+  z.strictObject({ action: z.literal("add"), key: badgeKey, tooltip: badgeTooltip }).refine(tooltipFits),
   z.strictObject({ action: z.literal("remove"), id: z.uuid() }),
 ]);
 const bulkBadgeChange = z.strictObject({
   ids: userIds,
   action: z.enum(["add", "remove"]),
   key: badgeKey,
-});
+  tooltip: badgeTooltip,
+}).refine(tooltipFits);
 const maxProfileBadges = 10;
 
 router.patch("/users/badges", async (req, res) => {
@@ -823,6 +835,7 @@ router.patch("/users/badges", async (req, res) => {
   const input = bulkBadgeChange.safeParse(req.body);
   if (!input.success) throw new AuthError(400, "invalid_badge");
   const { action, key } = input.data;
+  const tooltip = input.data.tooltip || undefined;
   const ids = [...new Set(input.data.ids.map((id) => id.toLowerCase()))];
 
   const result = await db.transaction(async (tx) => {
@@ -843,7 +856,7 @@ router.patch("/users/badges", async (req, res) => {
           skipped++;
           continue;
         }
-        changed.push({ id: target.id, badges: [...target.badges, { id: randomUUID(), key }] });
+        changed.push({ id: target.id, badges: [...target.badges, { id: randomUUID(), key, ...(tooltip ? { tooltip } : {}) }] });
       } else if (has) {
         changed.push({ id: target.id, badges: target.badges.filter((badge) => !("key" in badge && badge.key === key)) });
       }
@@ -880,7 +893,7 @@ router.patch("/users/:id/badges", async (req, res) => {
       const key: BadgeKey = change.key;
       if (hasBadgeKey(target.badges, key)) return target.badges;
       if (target.badges.length >= maxProfileBadges) throw new AuthError(400, "badge_limit_reached");
-      const updated = [...target.badges, { id: randomUUID(), key }];
+      const updated = [...target.badges, { id: randomUUID(), key, ...(change.tooltip ? { tooltip: change.tooltip } : {}) }];
       await tx.update(users).set({ badges: updated }).where(eq(users.id, id));
       await tx.insert(moderationActivity).values({
         actorId: actor.id, actorHandle: actor.handle, targetId: id, targetHandle: target.handle,

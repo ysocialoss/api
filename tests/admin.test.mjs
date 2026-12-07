@@ -287,6 +287,11 @@ test("staff sessions can read admin data and role changes take effect on the nex
         .map(({ action, detail }) => [action, detail]).sort(),
       [["addBadge", "event-winner"], ["removeBadge", "event-winner"]],
     );
+    assert.equal((await changeBadge({ action: "add", key: "developer", tooltip: "Custom" })).status, 400);
+    const custom = await changeBadge({ ...add, tooltip: "Won the logo contest" }).then(response => response.json());
+    assert.equal(custom.badges[0].tooltip, "Won the logo contest");
+    assert.equal(custom.badges[0].label, "Event Winner");
+    await changeBadge({ action: "remove", id: custom.badges[0].id });
 
     const developerBadge = await changeBadge({ action: "add", key: "developer" });
     assert.equal(developerBadge.status, 200);
