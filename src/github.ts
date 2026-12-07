@@ -3,7 +3,7 @@ import { Router } from "express";
 import { and, eq, gt } from "drizzle-orm";
 import { z } from "zod";
 import { AuthError } from "./auth/provider.ts";
-import { sessionToken, requireApprovedUser, requireUser } from "./auth/request.ts";
+import { requireApprovedUser, requireUser, sessionToken } from "./auth/request.ts";
 import { hash, random } from "./auth/secrets.ts";
 import { db } from "./db/index.ts";
 import { githubConnections, githubLinkAttempts, users } from "./db/schema.ts";

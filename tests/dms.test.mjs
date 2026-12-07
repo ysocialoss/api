@@ -263,6 +263,25 @@ test("DMs preserve legacy notifications and update live readers across API repli
       await event("ready");
     });
 
+    await t.test("apps connect with a bearer token and no Origin; cookies still need the Origin", async () => {
+      const url = "ws://127.0.0.1:" + replica.address().port + "/api/dms/live";
+      const status = (headers) => new Promise((resolve) => {
+        const attempt = new WebSocket(url, { headers });
+        attempt.on("unexpected-response", (_request, response) => resolve(response.statusCode));
+        attempt.on("message", (data) => {
+          if (JSON.parse(data.toString()).type === "ready") {
+            attempt.terminate();
+            resolve(101);
+          }
+        });
+        attempt.on("error", () => {});
+      });
+      assert.equal(await status({ Authorization: "Bearer " + alice.token }), 101);
+      assert.equal(await status({ Cookie: "session=" + alice.token }), 403);
+      assert.equal(await status({ Authorization: "Bearer wrong", Cookie: "session=" + alice.token }), 403);
+      assert.equal(await status({ Authorization: "Basic abc" }), 401);
+    });
+
     let message;
     await t.test("a committed message triggers a live event and can be acknowledged twice", async () => {
       frames.length = 0;

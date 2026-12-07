@@ -37,6 +37,8 @@ export const env = z
       .refine((value) => ["http:", "https:"].includes(new URL(value).protocol))
       .transform((value) => new URL(value).origin)
       .optional(),
+    // Native app sign-in redirects (e.g. ysocial://auth/callback), comma-separated. Only these
+    // may receive login codes; leave empty to disable app login.
     APP_REDIRECT_URIS: z
       .string()
       .default("")

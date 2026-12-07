@@ -701,6 +701,13 @@
       "when": 1795974800000,
       "tag": "0104_rate_limits",
       "breakpoints": true
+    },
+    {
+      "idx": 105,
+      "version": "7",
+      "when": 1795974900000,
+      "tag": "0105_app_login",
+      "breakpoints": true
     }
   ]
 }
