@@ -1,4 +1,4 @@
-import { cookie, requireOrigin, requireProfileOwner, requireSessionUser } from "./auth/request.ts";
+import { cookie, requireExactOrigin, requireOrigin, requireProfileOwner, requireSessionUser, sessionToken } from "./auth/request.ts";
 import { publishAccountChange, publishWaitlistChange } from "./live-events.ts";
 import { serveLiveStream } from "./live.ts";
 import { createHash } from "node:crypto";
@@ -10,6 +10,7 @@ import { pronounsSchema } from "./pronouns.ts";
 import { displayNameOr } from "./display-name.ts";
 import { db } from "./db/index.ts";
 import {
+  appLoginCodes,
   authIdentities,
   authSessions,
   oauthTransactions,
@@ -36,6 +37,9 @@ function adminOrigin() {
 }
 
 const duration = 30 * 86400000;
+const appCodeDuration = 60000;
+const codeChallengePattern = /^[A-Za-z0-9_-]{43}$/;
+const challengeFor = (verifier: string) => createHash("sha256").update(verifier).digest("base64url");
 router.use((_req, res, next) => {
   res.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
   next();
@@ -50,10 +54,22 @@ router.get(["/login", "/admin/login"], async (req, res) => {
     nonce = random();
   const browser = cookie(req, "oauth_browser") || random();
   const invite = z.string().regex(inviteCodePattern).safeParse(req.query.invite);
+  // Native apps (see POST /app/token) pass where to return and a PKCE challenge for the code.
+  let app: { redirect: string; challenge: string } | null = null;
+  if (req.query.app_redirect !== undefined) {
+    const redirect = req.query.app_redirect;
+    if (admin || typeof redirect !== "string" || !env.APP_REDIRECT_URIS.includes(redirect))
+      throw new AuthError(400, "invalid_app_redirect");
+    const challenge = req.query.code_challenge;
+    if (typeof challenge !== "string" || !codeChallengePattern.test(challenge))
+      throw new AuthError(400, "invalid_code_challenge");
+    app = { redirect, challenge };
+  }
   await db
     .delete(oauthTransactions)
     .where(lt(oauthTransactions.expiresAt, new Date()));
   await db.delete(authSessions).where(lt(authSessions.expiresAt, new Date()));
+  await db.delete(appLoginCodes).where(lt(appLoginCodes.expiresAt, new Date()));
   await db.insert(oauthTransactions).values({
     state: hash(state),
     browserHash: hash(browser),
@@ -61,6 +77,8 @@ router.get(["/login", "/admin/login"], async (req, res) => {
     admin,
     nonce,
     inviteCode: !admin && invite.success ? invite.data : null,
+    appRedirect: app?.redirect ?? null,
+    appCodeChallenge: app?.challenge ?? null,
     expiresAt: new Date(Date.now() + 600000),
   });
   res.cookie("oauth_browser", browser, { ...cookieOptions(origin), maxAge: 600000 });
@@ -79,6 +97,7 @@ router.get(["/login", "/admin/login"], async (req, res) => {
 });
 router.get("/callback", async (req, res) => {
   let admin = false;
+  let appRedirect: string | null = null;
   try {
     const state = z.string().min(1).max(256).safeParse(req.query.state);
     const browser = cookie(req, "oauth_browser");
@@ -96,6 +115,7 @@ router.get("/callback", async (req, res) => {
       .returning();
     if (!attempt) throw new AuthError(400, "invalid_login_state");
     admin = attempt.admin;
+    appRedirect = attempt.appRedirect;
     const origin = admin ? adminOrigin() : env.APP_ORIGIN;
     const code = z.string().min(1).max(4096).safeParse(req.query.code);
     if (!code.success) throw new AuthError(400, "login_failed");
@@ -108,10 +128,12 @@ router.get("/callback", async (req, res) => {
     });
     const token = random();
     const userId = await db.transaction(async (tx) => {
-      // Lock the old session before the identity, matching onboarding and refresh.
-      await tx
-        .delete(authSessions)
-        .where(eq(authSessions.tokenHash, hash(cookie(req, "session"))));
+      // Lock the old session before the identity, matching onboarding and refresh. An app login
+      // leaves the browser's own session alone: the Custom Tab may share it with the website.
+      if (!attempt.appRedirect)
+        await tx
+          .delete(authSessions)
+          .where(eq(authSessions.tokenHash, hash(cookie(req, "session"))));
       // Upsert also serializes simultaneous callbacks for one CNS identity.
       const [identity] = await tx
         .insert(authIdentities)
@@ -136,25 +158,79 @@ router.get("/callback", async (req, res) => {
           },
         })
         .returning();
-      await tx.insert(authSessions).values({
-        tokenHash: hash(token),
+      const session = {
         identityId: identity.id,
         sessionVersion: identity.sessionVersion,
         encryptedTokens: encrypt(result.tokens),
         refreshAfter: new Date(Date.now() + result.tokens.expires_in * 800),
-        expiresAt: new Date(Date.now() + duration),
-      });
+      };
+      if (attempt.appRedirect && attempt.appCodeChallenge) {
+        // The app's session is created when it redeems this code with its verifier.
+        await tx.insert(appLoginCodes).values({
+          ...session,
+          codeHash: hash(token),
+          codeChallenge: attempt.appCodeChallenge,
+          expiresAt: new Date(Date.now() + appCodeDuration),
+        });
+      } else {
+        await tx.insert(authSessions).values({
+          ...session,
+          tokenHash: hash(token),
+          expiresAt: new Date(Date.now() + duration),
+        });
+      }
       return identity.userId;
     });
+    if (attempt.appRedirect) {
+      const target = new URL(attempt.appRedirect);
+      target.searchParams.set("code", token);
+      if (!userId) target.searchParams.set("onboarding", "1");
+      res.redirect(target.href);
+      return;
+    }
     res.cookie("session", token, { ...cookieOptions(origin), maxAge: duration });
     res.redirect(admin || userId ? "/" : "/onboarding");
   } catch (error) {
     const code = error instanceof AuthError ? error.code : "login_failed";
+    if (appRedirect) {
+      const target = new URL(appRedirect);
+      target.searchParams.set("error", code);
+      res.redirect(target.href);
+      return;
+    }
     res.redirect(`${admin ? "/" : "/login"}?error=${encodeURIComponent(code)}`);
   }
 });
+// Native apps: trades the one-time code from the app redirect for a session token, sent back as
+// `Authorization: Bearer <token>`. The code is single use, expires after a minute and only
+// redeems with the PKCE verifier whose challenge started the login (RFC 7636, S256).
+router.post("/app/token", async (req, res) => {
+  const input = z.strictObject({
+    code: z.string().min(1).max(256),
+    codeVerifier: z.string().regex(/^[A-Za-z0-9._~-]{43,128}$/),
+  }).safeParse(req.body);
+  if (!input.success) throw new AuthError(400, "invalid_login_code");
+  // Deleted before checking, so a wrong verifier burns the code too.
+  const [code] = await db
+    .delete(appLoginCodes)
+    .where(eq(appLoginCodes.codeHash, hash(input.data.code)))
+    .returning();
+  if (!code || code.expiresAt.getTime() <= Date.now() || code.codeChallenge !== challengeFor(input.data.codeVerifier))
+    throw new AuthError(400, "invalid_login_code");
+  const token = random();
+  const expiresAt = new Date(Date.now() + duration);
+  await db.insert(authSessions).values({
+    tokenHash: hash(token),
+    identityId: code.identityId,
+    sessionVersion: code.sessionVersion,
+    encryptedTokens: code.encryptedTokens,
+    refreshAfter: code.refreshAfter,
+    expiresAt,
+  });
+  res.json({ token, expiresAt: expiresAt.toISOString() });
+});
 router.get("/me", async (req, res) => {
-  const session = await readSession(cookie(req, "session"));
+  const session = await readSession(sessionToken(req));
   if (session.kind === "anonymous") {
     res.clearCookie("session", cookieOptions(env.APP_ORIGIN));
     res.json({ authenticated: false });
@@ -248,7 +324,7 @@ router.post("/profile", async (req, res) => {
   }
   if (!input.data.acceptTerms || !input.data.ageConfirmed)
     throw new AuthError(400, "terms_required");
-  const session = await readSession(cookie(req, "session"));
+  const session = await readSession(sessionToken(req));
   if (session.kind === "anonymous")
     throw new AuthError(401, "sign_in_required");
   const user = await db.transaction(async (tx) => {
@@ -258,7 +334,7 @@ router.post("/profile", async (req, res) => {
       .from(authSessions)
       .where(
         and(
-          eq(authSessions.tokenHash, hash(cookie(req, "session"))),
+          eq(authSessions.tokenHash, hash(sessionToken(req))),
           gt(authSessions.expiresAt, new Date()),
         ),
       )
@@ -326,12 +402,14 @@ router.post("/terms", async (req, res) => {
   res.sendStatus(204);
 });
 router.post(["/logout", "/admin/logout"], async (req, res) => {
-  const origin = req.path.startsWith("/admin/") ? adminOrigin() : env.APP_ORIGIN;
-  if (req.headers.origin !== origin) throw new AuthError(403, "invalid_origin");
+  const admin = req.path.startsWith("/admin/");
+  const origin = admin ? adminOrigin() : env.APP_ORIGIN;
+  if (admin) requireExactOrigin(req, origin);
+  else requireOrigin(req);
   // DELETE waits for an in-flight refresh and returns its newest token.
   const [session] = await db.transaction(async (tx) => {
     const sessions = await tx.delete(authSessions)
-      .where(eq(authSessions.tokenHash, hash(cookie(req, "session"))))
+      .where(eq(authSessions.tokenHash, hash(sessionToken(req, { bearer: !admin }))))
       .returning();
     if (sessions.length) {
       const [identity] = await tx.select({ userId: authIdentities.userId }).from(authIdentities)

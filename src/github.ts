@@ -3,7 +3,7 @@ import { Router } from "express";
 import { and, eq, gt } from "drizzle-orm";
 import { z } from "zod";
 import { AuthError } from "./auth/provider.ts";
-import { cookie, requireApprovedUser, requireUser } from "./auth/request.ts";
+import { requireApprovedUser, requireUser, sessionToken } from "./auth/request.ts";
 import { hash, random } from "./auth/secrets.ts";
 import { db } from "./db/index.ts";
 import { githubConnections, githubLinkAttempts, users } from "./db/schema.ts";
@@ -42,7 +42,7 @@ router.post("/connect", async (req, res) => {
   const verifier = random();
   const attempt = {
     stateHash: hash(state),
-    sessionHash: hash(cookie(req, "session")),
+    sessionHash: hash(sessionToken(req)),
     verifier,
     expiresAt: new Date(Date.now() + attemptLength),
   };
@@ -69,7 +69,7 @@ router.get("/callback", async (req, res) => {
     const matchingAttempt = () => and(
       eq(githubLinkAttempts.userId, id),
       eq(githubLinkAttempts.stateHash, hash(state.data)),
-      eq(githubLinkAttempts.sessionHash, hash(cookie(req, "session"))),
+      eq(githubLinkAttempts.sessionHash, hash(sessionToken(req))),
       gt(githubLinkAttempts.expiresAt, new Date()),
     );
     const [attempt] = await db.select({ verifier: githubLinkAttempts.verifier })

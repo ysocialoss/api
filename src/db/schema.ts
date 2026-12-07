@@ -283,6 +283,9 @@ export const oauthTransactions = pgTable("oauth_transactions", {
   verifier: text().notNull(),
   nonce: text().notNull(),
   inviteCode: text("invite_code"),
+  // Native app login: where to send the one-time code, and the PKCE challenge it is bound to.
+  appRedirect: text("app_redirect"),
+  appCodeChallenge: text("app_code_challenge"),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 });
 
@@ -411,6 +414,20 @@ export const authSessions = pgTable("auth_sessions", {
   refreshAfter: timestamp("refresh_after", { withTimezone: true }).notNull(),
   retryAfter: timestamp("retry_after", { withTimezone: true }),
   refreshFailures: integer("refresh_failures").notNull().default(0),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+});
+
+// A finished native app login waiting to be redeemed at POST /auth/app/token. Holds what the
+// session needs; the session and its token are only created on redemption.
+export const appLoginCodes = pgTable("app_login_codes", {
+  codeHash: text("code_hash").primaryKey(),
+  identityId: uuid("identity_id")
+    .notNull()
+    .references(() => authIdentities.id, { onDelete: "cascade" }),
+  sessionVersion: integer("session_version").notNull(),
+  encryptedTokens: text("encrypted_tokens").notNull(),
+  refreshAfter: timestamp("refresh_after", { withTimezone: true }).notNull(),
+  codeChallenge: text("code_challenge").notNull(),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 });
 

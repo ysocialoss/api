@@ -10,7 +10,7 @@ import {
   pushSubscriptions,
   users,
 } from "./db/schema.ts";
-import { cookie, readViewerId, requireApprovedUser, requireUser } from "./auth/request.ts";
+import { readViewerId, requireApprovedUser, requireUser, sessionToken } from "./auth/request.ts";
 import { hash } from "./auth/secrets.ts";
 import { AuthError } from "./auth/provider.ts";
 import { env } from "./config.ts";
@@ -230,7 +230,7 @@ router.get("/push", async (req, res) => {
           and(
             eq(pushSubscriptions.endpoint, endpoint.data),
             eq(pushSubscriptions.userId, userId),
-            eq(pushSubscriptions.sessionHash, hash(cookie(req, "session"))),
+            eq(pushSubscriptions.sessionHash, hash(sessionToken(req))),
           ),
         )
     : [];
@@ -259,7 +259,7 @@ router.put("/push", async (req, res) => {
   const { endpoint, keys } = input.data;
   const values = {
     userId: user.id,
-    sessionHash: hash(cookie(req, "session")),
+    sessionHash: hash(sessionToken(req)),
     endpoint,
     ...keys,
   };
@@ -299,7 +299,7 @@ router.patch("/push/mute", async (req, res) => {
         and(
           eq(pushSubscriptions.endpoint, endpoint),
           eq(pushSubscriptions.userId, user.id),
-          eq(pushSubscriptions.sessionHash, hash(cookie(req, "session"))),
+          eq(pushSubscriptions.sessionHash, hash(sessionToken(req))),
         ),
       )
       .returning({

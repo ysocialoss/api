@@ -3,7 +3,7 @@ import { Router } from "express";
 import { and, eq, gt } from "drizzle-orm";
 import { z } from "zod";
 import { AuthError } from "./auth/provider.ts";
-import { cookie, requireApprovedUser, requireUser } from "./auth/request.ts";
+import { requireApprovedUser, requireUser, sessionToken } from "./auth/request.ts";
 import { hash, random } from "./auth/secrets.ts";
 import { env } from "./config.ts";
 import { db } from "./db/index.ts";
@@ -77,7 +77,7 @@ router.post("/:provider/connect", async (req, res) => {
   const verifier = random();
   const attempt = {
     stateHash: hash(state),
-    sessionHash: hash(cookie(req, "session")),
+    sessionHash: hash(sessionToken(req)),
     verifier,
     expiresAt: new Date(Date.now() + attemptLength),
   };
@@ -131,7 +131,7 @@ router.get("/:provider/callback", async (req, res) => {
       eq(connectionLinkAttempts.userId, id),
       eq(connectionLinkAttempts.provider, provider),
       eq(connectionLinkAttempts.stateHash, hash(state.data)),
-      eq(connectionLinkAttempts.sessionHash, hash(cookie(req, "session"))),
+      eq(connectionLinkAttempts.sessionHash, hash(sessionToken(req))),
       gt(connectionLinkAttempts.expiresAt, new Date()),
     );
     const [attempt] = await db.select({ verifier: connectionLinkAttempts.verifier })
