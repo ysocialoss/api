@@ -204,7 +204,8 @@ export const dmMembers = pgTable("dm_members", {
 ]);
 
 export type DmSystemEvent = {
-  type: "created" | "added" | "removed" | "left" | "renamed" | "promoted" | "demoted";
+  // identity_changed: the actor reset their chat identity, so others see a new security code.
+  type: "created" | "added" | "removed" | "left" | "renamed" | "promoted" | "demoted" | "identity_changed";
   actorId: string;
   targetIds?: string[];
   name?: string | null;

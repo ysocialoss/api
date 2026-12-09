@@ -509,7 +509,9 @@ test("DMs preserve legacy notifications and update live readers across API repli
       ]);
       const peerContext = await context(bob, path);
       assert.deepEqual(peerContext.devices.filter(({ userId }) => userId === alice.id).map(({ generation }) => generation).sort(), [1, 2]);
-      assert.equal((await context(bob, path + "/messages")).messages[0].id, message.id);
+      const seen = (await context(bob, path + "/messages")).messages;
+      assert.equal(seen[0].id, message.id);
+      assert.deepEqual(seen.filter(({ kind }) => kind === "system").map(({ system }) => system), [{ type: "identity_changed", actorId: alice.id }]);
       assert.deepEqual((await context({ ...alice, device: replacement }, path + "/messages")).messages, []);
     });
   } finally {
