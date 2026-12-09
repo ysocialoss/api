@@ -8,7 +8,7 @@ import { AuthError } from "./auth/provider.ts";
 import { requireApprovedUser, requireUser } from "./auth/request.ts";
 import { db } from "./db/index.ts";
 import { dmAttachments, dmConversations, dmDevices, dmMembers, dmMessages, dmPollVotes, dmReactions, dmReceipts, mediaDeletions, notifications, users } from "./db/schema.ts";
-import { activeMembers, insertSystemMessage, latestSequence, memberOf } from "./dm-members.ts";
+import { activeMemberIds, activeMembers, insertSystemMessage, latestSequence, memberOf } from "./dm-members.ts";
 import { discardStagedUpload, stageMediaUpload } from "./storage/media-lifecycle.ts";
 import { getAvatar, requireAvatarStorage } from "./storage/r2.ts";
 import {
@@ -277,10 +277,26 @@ router.post("/devices/reset", async (req, res) => {
     }
     await tx.delete(dmDevices).where(and(roster, pending));
     await tx.update(users).set({ dmGeneration: generation }).where(eq(users.id, viewer.id));
+    await announceIdentityChange(tx, viewer.id, input.id);
     await publishDmDeviceChange(tx, viewer.id);
   });
   res.sendStatus(204);
 });
+
+/**
+ * Notes the new security code in each of the user's chats, like "X's security code changed".
+ * The notes don't bump the chat or notify anyone; clients accept the new code on their own.
+ */
+async function announceIdentityChange(tx: Transaction, userId: string, deviceId: string) {
+  const conversations = await tx.select({ id: dmMembers.conversationId }).from(dmMembers)
+    .innerJoin(dmConversations, eq(dmConversations.id, dmMembers.conversationId))
+    .where(and(eq(dmMembers.userId, userId), isNull(dmMembers.leftAt), isNotNull(dmConversations.lastMessageAt)));
+  for (const { id } of conversations) {
+    const messageId = await insertSystemMessage(tx, id, deviceId, { type: "identity_changed", actorId: userId });
+    for (const memberId of await activeMemberIds(tx, id))
+      await publishDmChange(tx, memberId, { type: "conversation", id, roster: false, message: messageId });
+  }
+}
 
 const backfillQuery = z.strictObject({
   device: identifier,
@@ -817,12 +833,14 @@ function messageSelection(deviceId: string) {
   };
 }
 
-// A device sees messages encrypted for it plus the group's plaintext system events, from when its owner joined.
+// A device sees messages encrypted for it plus the plaintext system events, from when its owner joined.
+// Nobody sees the note about their own security code changing.
 function visibleTo(conversation: Loaded, deviceId: string) {
   return and(
     eq(dmMessages.conversationId, conversation.id), isNull(dmMessages.deletedAt),
     gt(dmMessages.sequence, conversation.self.joinedSequence),
     or(sql`${messageSelection(deviceId).envelope} is not null`, eq(dmMessages.kind, "system")),
+    sql`not (${dmMessages.kind} = 'system' and ${dmMessages.system} ->> 'type' = 'identity_changed' and ${dmMessages.senderId} = ${conversation.self.userId}::uuid)`,
   );
 }
 
