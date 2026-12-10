@@ -475,6 +475,20 @@ test("DMs preserve legacy notifications and update live readers across API repli
       await pool.query("UPDATE users SET dm_opted_out = false WHERE id = $1", [bob.id]);
     });
 
+    await t.test("mark all read clears every chat notification without sending read receipts", async () => {
+      const body = alice.device.message(id, [alice.device, bob.device]);
+      await request(alice, path + "/messages", { method: "POST", body, status: 204 });
+      assert.ok((await request(bob, "/api/dms/unread")).unread > 0);
+      const receipts = async () => (await pool.query("SELECT count(*)::int AS count FROM dm_receipts WHERE user_id = $1", [bob.id])).rows[0].count;
+      const before = await receipts();
+      const input = { deviceId: bob.device.id };
+      const readAll = (binding, status) => request(bob, "/api/dms/read", { method: "PUT", body: input, device: bob.device, binding, status });
+      await readAll(JSON.stringify({ deviceId: alice.device.id }), 403);
+      await readAll(JSON.stringify(input), 204);
+      assert.equal((await request(bob, "/api/dms/unread")).unread, 0);
+      assert.equal(await receipts(), before);
+    });
+
     await t.test("link previews need a signed-in, approved account and an https address", async () => {
       const preview = (user, url, status) => request(user, "/api/dms/link-preview?" + new URLSearchParams({ url }), { status });
       await preview(alice, "http://example.com/", 400);
