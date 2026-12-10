@@ -931,6 +931,33 @@ router.get("/conversations/:id/messages/:messageId", async (req, res) => {
   res.json({ message: (await withReactions([message], viewer.id))[0] });
 });
 
+// Clears every unread chat notification in chats the viewer is in, including ones for messages this
+// device can't open (sent before a chat reset). It sends no read receipts, since nothing was shown.
+// Requests and pending group invites are left alone so they stay under Requests.
+router.put("/read", async (req, res) => {
+  const viewer = await requireUser(req);
+  const { deviceId } = parseInput(z.strictObject({ deviceId: identifier }), req.body);
+  await requireDeviceAccess(req, viewer.id, deviceId, JSON.stringify(req.body));
+  const joined = db.select({ id: dmMembers.conversationId }).from(dmMembers)
+    .innerJoin(dmConversations, eq(dmConversations.id, dmMembers.conversationId))
+    .where(and(
+      eq(dmMembers.userId, viewer.id), isNull(dmMembers.leftAt),
+      or(
+        and(eq(dmConversations.kind, "group"), eq(dmMembers.status, "accepted")),
+        and(eq(dmConversations.kind, "direct"), eq(dmConversations.inviteStatus, "accepted")),
+      ),
+    ));
+  await db.transaction(async (tx) => {
+    const updated = await tx.update(notifications).set({ readAt: new Date() }).where(and(
+      eq(notifications.recipientId, viewer.id), isNull(notifications.readAt),
+      inArray(notifications.kind, ["dm_message", "dm_invite"]), inArray(notifications.conversationId, joined),
+    )).returning({ conversationId: notifications.conversationId });
+    const ids = new Set(updated.flatMap(({ conversationId }) => conversationId ? [conversationId] : []));
+    for (const id of ids) await publishDmChange(tx, viewer.id, { type: "conversation", id, roster: false, read: true });
+  });
+  res.sendStatus(204);
+});
+
 router.put("/conversations/:id/read", async (req, res) => {
   const viewer = await requireUser(req);
   const id = parseInput(identifier, req.params.id);
