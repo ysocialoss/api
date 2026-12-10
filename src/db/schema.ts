@@ -17,6 +17,7 @@ import {
   integer,
   jsonb,
   index,
+  numeric,
   unique,
   uniqueIndex,
   pgTable,
@@ -1381,3 +1382,30 @@ export const rateLimits = pgTable("rate_limits", {
   windowStart: timestamp("window_start", { withTimezone: true, precision: 3 }).notNull(),
   hits: integer().notNull(),
 });
+
+// Recurring company costs (hosting, domains, licences) tracked by admins. The calendar expands
+// each schedule into due dates from starts_on; nothing here is charged automatically.
+export const paymentFrequencies = ["daily", "monthly", "bimonthly", "yearly", "biennial"] as const;
+export const paymentSchedules = pgTable("payment_schedules", {
+  id: uuid().defaultRandom().primaryKey(),
+  name: text().notNull(),
+  payer: text().notNull(),
+  amount: numeric({ precision: 14, scale: 2, mode: "string" }).notNull(),
+  currency: text().notNull(),
+  frequency: text().$type<(typeof paymentFrequencies)[number]>().notNull(),
+  startsOn: date("starts_on", { mode: "string" }).notNull(),
+  endsOn: date("ends_on", { mode: "string" }),
+  notes: text().notNull().default(""),
+  authorId: uuid("author_id").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true, precision: 3 }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true, precision: 3 }).notNull().defaultNow(),
+}, (table) => [
+  index("payment_schedules_starts_on_idx").on(table.startsOn),
+  check("payment_schedules_name_check", sql`char_length(${table.name}) between 1 and 120`),
+  check("payment_schedules_payer_check", sql`char_length(${table.payer}) between 1 and 120`),
+  check("payment_schedules_amount_check", sql`${table.amount} >= 0`),
+  check("payment_schedules_currency_check", sql`${table.currency} ~ '^[A-Z]{3}$'`),
+  check("payment_schedules_frequency_check", sql`${table.frequency} in ('daily', 'monthly', 'bimonthly', 'yearly', 'biennial')`),
+  check("payment_schedules_ends_on_check", sql`${table.endsOn} is null or ${table.endsOn} >= ${table.startsOn}`),
+  check("payment_schedules_notes_check", sql`char_length(${table.notes}) <= 2000`),
+]);

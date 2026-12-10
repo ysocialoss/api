@@ -6,6 +6,7 @@ import { requireAdminWrite, requireStaff, requireStaffWrite } from "./admin-acce
 import adminActivity from "./admin-activity.ts";
 import adminChangelog from "./admin-changelog.ts";
 import adminFeatures from "./admin-features.ts";
+import adminPayments from "./admin-payments.ts";
 import adminSystem from "./admin-system.ts";
 import adminQueues from "./admin-queues.ts";
 import adminVoiceChats from "./admin-voice-chats.ts";
@@ -47,6 +48,7 @@ router.use("/system", adminSystem);
 router.use("/changelog", adminChangelog);
 router.use("/features", adminFeatures);
 router.use("/voice-chats", adminVoiceChats);
+router.use("/payments", adminPayments);
 
 router.get("/session", async (req, res) => {
   await requireStaff(req);
