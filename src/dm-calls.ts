@@ -1,12 +1,14 @@
+import { randomUUID } from "node:crypto";
 import { Router } from "express";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "./db/index.ts";
-import { dmCallRings, dmCalls, notifications, users } from "./db/schema.ts";
+import { dmCallParticipants, dmCallRings, dmCalls, dmConversations, dmMessages, notifications, users } from "./db/schema.ts";
 import { AuthError } from "./auth/provider.ts";
 import { requireApprovedUser, requireUser } from "./auth/request.ts";
 import { blockState } from "./blocks.ts";
 import { publishDmChange } from "./dm-events.ts";
+import { insertSystemMessage } from "./dm-members.ts";
 import { recordNotification } from "./notification-events.ts";
 import { userSelection } from "./user-data.ts";
 import {
@@ -52,6 +54,16 @@ async function publishToMembers(database: Parameters<typeof publishDmChange>[0],
     await publishDmChange(database, id, { type: "call", id: conversationId });
 }
 
+async function publishCallMessage(database: Parameters<typeof publishDmChange>[0], conversationId: string, callId: string, people?: Person[]) {
+  const [row] = await database.select({ id: dmMessages.id }).from(dmMessages).where(and(
+    eq(dmMessages.conversationId, conversationId), eq(dmMessages.kind, "system"),
+    sql`${dmMessages.system} ->> 'type' = 'call' and ${dmMessages.system} ->> 'callId' = ${callId}`,
+  ));
+  if (!row) return;
+  for (const { id } of people ?? await acceptedPeople(database, conversationId))
+    await publishDmChange(database, id, { type: "conversation", id: conversationId, roster: false, message: row.id });
+}
+
 async function dropCallNotifications(database: Executor, callId: string, recipientId?: string) {
   await database.delete(notifications).where(and(
     eq(notifications.kind, "dm_call"),
@@ -70,6 +82,7 @@ export async function endDmCall(callId: string, conversationId: string) {
     await tx.delete(dmCallRings).where(eq(dmCallRings.callId, callId));
     await dropCallNotifications(tx, callId);
     await publishToMembers(tx, conversationId);
+    await publishCallMessage(tx, conversationId, callId);
     return true;
   });
   forgetRoomReads(roomOf(conversationId));
@@ -218,7 +231,11 @@ router.post("/conversations/:id/call", async (req, res) => {
       if (ringable.length) await tx.insert(dmCallRings).values(ringable.map((person) => ({ callId: live.id, userId: person.id, ringsUntil: until })));
       for (const person of ringable)
         await recordNotification(tx, { recipientId: person.id, actorId: user.id, kind: "dm_call", conversationId: id, subject: live.id });
+      await insertSystemMessage(tx, id, randomUUID(), { type: "call", actorId: user.id, callId: live.id });
+      await tx.update(dmConversations).set({ lastMessageAt: new Date() }).where(eq(dmConversations.id, id));
+      for (const person of people) await publishDmChange(tx, person.id, { type: "conversation", id, roster: false });
     }
+    await tx.insert(dmCallParticipants).values({ callId: live.id, userId: user.id }).onConflictDoNothing();
     await tx.delete(dmCallRings).where(and(eq(dmCallRings.callId, live.id), eq(dmCallRings.userId, user.id)));
     await dropCallNotifications(tx, live.id, user.id);
     await publishToMembers(tx, id, people);

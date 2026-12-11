@@ -212,8 +212,9 @@ export const dmMembers = pgTable("dm_members", {
 ]);
 
 export type DmSystemEvent = {
-  type: "created" | "added" | "removed" | "left" | "renamed" | "promoted" | "demoted";
+  type: "created" | "added" | "removed" | "left" | "renamed" | "promoted" | "demoted" | "call";
   actorId: string;
+  callId?: string;
   targetIds?: string[];
   name?: string | null;
 };
@@ -583,6 +584,20 @@ export const dmCalls = pgTable(
     index("dm_calls_empty_idx").on(table.emptySince).where(sql`${table.endedAt} is null`),
     check("dm_calls_count_check", sql`${table.participantCount} >= 0`),
   ],
+);
+
+export const dmCallParticipants = pgTable(
+  "dm_call_participants",
+  {
+    callId: uuid("call_id")
+      .notNull()
+      .references(() => dmCalls.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    joinedAt: timestamp("joined_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.callId, table.userId] })],
 );
 
 export const dmCallRings = pgTable(

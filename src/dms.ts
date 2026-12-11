@@ -7,7 +7,7 @@ import { z } from "zod";
 import { AuthError } from "./auth/provider.ts";
 import { requireApprovedUser, requireUser } from "./auth/request.ts";
 import { db } from "./db/index.ts";
-import { dmAttachments, dmConversations, dmDevices, dmMembers, dmMessages, dmPollVotes, dmReactions, dmReceipts, mediaDeletions, notifications, users } from "./db/schema.ts";
+import { type DmSystemEvent, dmAttachments, dmCallParticipants, dmCalls, dmConversations, dmDevices, dmMembers, dmMessages, dmPollVotes, dmReactions, dmReceipts, mediaDeletions, notifications, users } from "./db/schema.ts";
 import { activeMembers, insertSystemMessage, latestSequence, memberOf } from "./dm-members.ts";
 import { discardStagedUpload, stageMediaUpload } from "./storage/media-lifecycle.ts";
 import { getAvatar, requireAvatarStorage } from "./storage/r2.ts";
@@ -937,6 +937,28 @@ async function readsReceipts(userId: string) {
 }
 
 // Receipts are reciprocal: only viewers who share theirs see them, and only from readers who share theirs.
+async function callStatuses(messages: { id: string; system?: DmSystemEvent | null }[]) {
+  const wanted = messages.flatMap(({ id, system }) => system?.type === "call" && system.callId ? [{ id, callId: system.callId }] : []);
+  const found = new Map<string, { startedAt: string; endedAt: string | null; joinedIds: string[] }>();
+  if (!wanted.length) return found;
+  const callIds = wanted.map(({ callId }) => callId);
+  const [calls, joined] = await Promise.all([
+    db.select({ id: dmCalls.id, startedAt: dmCalls.startedAt, endedAt: dmCalls.endedAt }).from(dmCalls).where(inArray(dmCalls.id, callIds)),
+    db.select({ callId: dmCallParticipants.callId, userId: dmCallParticipants.userId }).from(dmCallParticipants)
+      .where(inArray(dmCallParticipants.callId, callIds)),
+  ]);
+  for (const { id, callId } of wanted) {
+    const call = calls.find((row) => row.id === callId);
+    if (!call) continue;
+    found.set(id, {
+      startedAt: call.startedAt.toISOString(),
+      endedAt: call.endedAt?.toISOString() ?? null,
+      joinedIds: joined.filter((row) => row.callId === callId).map((row) => row.userId),
+    });
+  }
+  return found;
+}
+
 async function withReactions<T extends Selected>(messages: T[], viewerId: string) {
   if (!messages.length) return [];
   const ids = messages.map(({ id }) => id);
@@ -952,11 +974,13 @@ async function withReactions<T extends Selected>(messages: T[], viewerId: string
         .orderBy(dmReceipts.readAt)
       : []),
   ]);
+  const calls = await callStatuses(messages as { id: string; system?: DmSystemEvent | null }[]);
   const reactionsByMessage = byMessage(reactions);
   const votesByMessage = byMessage(votes);
   const receiptsByMessage = byMessage(receipts);
   return messages.map((message) => ({
     ...message, sequence: String(message.sequence),
+    ...(calls.has(message.id) ? { call: calls.get(message.id) } : {}),
     reactions: reactionsByMessage.get(message.id) ?? [],
     votes: votesByMessage.get(message.id) ?? [],
     readBy: receiptsByMessage.get(message.id) ?? [],

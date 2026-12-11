@@ -7,6 +7,7 @@ import test from "node:test";
 import { config } from "dotenv";
 import pg from "pg";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
+import { makeDevice } from "./helpers/dm-device.mjs";
 
 config({ path: new URL("../.env", import.meta.url), quiet: true });
 
@@ -177,6 +178,23 @@ test("dm calls: ringing, joining, declining and ending", async () => {
     await new Promise((resolve) => setTimeout(resolve, 900));
     assert.equal(await state(one, group.id), null);
     assert.equal((await pool.query("SELECT count(*)::int AS n FROM dm_calls WHERE ended_at IS NULL")).rows[0].n, 0);
+
+    const events = (await pool.query("SELECT system FROM dm_messages WHERE conversation_id = $1 AND kind = 'system' ORDER BY sequence", [group.id])).rows.map((row) => row.system);
+    assert.deepEqual(events.map(({ type, actorId }) => [type, actorId]), [["call", one.id]]);
+    const joined = await pool.query("SELECT user_id FROM dm_call_participants WHERE call_id = $1", [events[0].callId]);
+    assert.deepEqual(joined.rows.map((row) => row.user_id).sort(), [one.id, three.id].sort());
+    const device = makeDevice(two.id);
+    const signed = (method, path, body) => fetch(base + path, {
+      method,
+      headers: { Origin: env.APP_ORIGIN, Cookie: `session=${two.token}`, "Content-Type": "application/json", ...(body === undefined ? device.access(method, path) : {}) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    assert.equal((await signed("POST", "/api/dms/devices", device.registration)).status, 204);
+    const listed = await (await signed("GET", `/api/dms/conversations/${group.id}/messages?device=${device.id}`)).json();
+    const [shown] = listed.messages.filter(({ system }) => system?.type === "call");
+    assert.equal(shown.call.joinedIds.length, 2);
+    assert.ok(shown.call.endedAt);
+    assert.ok(Date.parse(shown.call.endedAt) >= Date.parse(shown.call.startedAt));
 
     await expect(`/api/dms/conversations/${group.id}/mute`, { user: three, method: "PUT", body: { muted: true } }, 204);
     await expect(`/api/dms/conversations/${group.id}/mute`, { user: outsider, method: "PUT", body: { muted: true } }, 404);
