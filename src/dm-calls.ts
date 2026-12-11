@@ -7,6 +7,7 @@ import { dmCallParticipants, dmCallRings, dmCalls, dmConversations, dmMessages, 
 import { AuthError } from "./auth/provider.ts";
 import { requireApprovedUser, requireUser } from "./auth/request.ts";
 import { blockState } from "./blocks.ts";
+import { limitUser } from "./rate-limits.ts";
 import { publishDmChange } from "./dm-events.ts";
 import { insertSystemMessage } from "./dm-members.ts";
 import { recordNotification } from "./notification-events.ts";
@@ -271,6 +272,7 @@ router.post("/conversations/:id/call/decline", async (req, res) => {
 
 router.post("/conversations/:id/call/deafen", async (req, res) => {
   const user = await requireUser(req);
+  await limitUser("voice_state", user.id);
   const id = conversationId(req.params.id);
   const input = z.strictObject({ deafened: z.boolean() }).safeParse(req.body);
   if (!input.success) throw new AuthError(400, "invalid_voice_chat_state");

@@ -13,6 +13,7 @@ import { env } from "./config.ts";
 import { AuthError } from "./auth/provider.ts";
 import { requireUser, readViewerId } from "./auth/request.ts";
 import { blockState } from "./blocks.ts";
+import { limitUser } from "./rate-limits.ts";
 import { voiceChatAllowedSql } from "./post-data.ts";
 import { publishLiveChange } from "./live-events.ts";
 import { userSelection } from "./user-data.ts";
@@ -324,6 +325,7 @@ const toggleSchema = (key: string) => z.strictObject({ [key]: z.boolean() });
 /** Others see a deafened person with a crossed-out headphone. */
 router.post("/:postId/deafen", async (req, res) => {
   const user = await requireUser(req);
+  await limitUser("voice_state", user.id);
   const input = toggleSchema("deafened").safeParse(req.body);
   if (!input.success) throw new AuthError(400, "invalid_voice_chat_state");
   const chat = await readChat(req.params.postId, user.id);
@@ -338,6 +340,7 @@ router.post("/:postId/deafen", async (req, res) => {
 /** The host mutes someone for everyone. They stay muted when they rejoin. */
 router.post("/:postId/mute/:userId", async (req, res) => {
   const user = await requireUser(req);
+  await limitUser("voice_state", user.id);
   const target = z.uuid().safeParse(req.params.userId);
   const input = toggleSchema("muted").safeParse(req.body);
   if (!target.success || !input.success) throw new AuthError(400, "invalid_voice_chat_state");
@@ -368,6 +371,7 @@ router.post("/:postId/mute/:userId", async (req, res) => {
  */
 router.post("/:postId/kick-vote/:userId", async (req, res) => {
   const user = await requireUser(req);
+  await limitUser("voice_state", user.id);
   const target = z.uuid().safeParse(req.params.userId);
   const input = toggleSchema("vote").safeParse(req.body);
   if (!target.success || !input.success) throw new AuthError(400, "invalid_voice_chat_state");
