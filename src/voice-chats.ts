@@ -17,6 +17,7 @@ import { voiceChatAllowedSql } from "./post-data.ts";
 import { publishLiveChange } from "./live-events.ts";
 import { userSelection } from "./user-data.ts";
 import { dmCallConversation, scheduleDmCallSync } from "./dm-calls.ts";
+import { VOICE_CHAT_SWEEP_LOCK, withSweepLock } from "./sweep-lock.ts";
 
 const TOKEN_TTL_SECONDS = 10 * 60;
 // A chat nobody has been in for this long is over.
@@ -429,41 +430,7 @@ export function startVoiceChatSweeper() {
     if (running) return;
     running = true;
     try {
-      const open = await db.select({ postId: voiceChats.postId }).from(voiceChats)
-        .where(isNull(voiceChats.endedAt))
-        .limit(500);
-      if (!open.length) return;
-      const moderated = await db.select({ postId: voiceChats.postId }).from(voiceChats)
-        .innerJoin(posts, eq(posts.id, voiceChats.postId))
-        .innerJoin(users, eq(users.id, voiceChats.hostId))
-        .where(and(isNull(voiceChats.endedAt), or(isNotNull(posts.hiddenAt), isNotNull(users.bannedAt))));
-      for (const { postId } of moderated) await endChat(postId);
-      const live = new Map((await rooms().listRooms(open.map(({ postId }) => postId)))
-        .map((room) => [room.name, room.numParticipants]));
-      await writeCounts(new Map(open.map(({ postId }) => [postId, live.get(postId) ?? 0])));
-      for (const { postId } of open) {
-        if (!live.get(postId)) continue;
-        const participants = await liveParticipants(postId).catch(() => []);
-        const ids = participants.map((participant) => participant.identity).filter((id) => z.uuid().safeParse(id).success);
-        if (!ids.length) continue;
-        const allowed = new Set((await db.select({ id: users.id }).from(users)
-          .where(and(inArray(users.id, ids), isNull(users.bannedAt)))).map(({ id }) => id));
-        for (const id of ids)
-          if (!allowed.has(id)) await rooms().removeParticipant(postId, id).catch(() => undefined);
-      }
-      const expired = await db.select({ postId: voiceChats.postId }).from(voiceChats)
-        .where(and(
-          isNull(voiceChats.endedAt),
-          eq(voiceChats.participantCount, 0),
-          lt(voiceChats.emptySince, new Date(Date.now() - EMPTY_GRACE_MS)),
-        ))
-        .limit(100);
-      for (const { postId } of expired) {
-        const participants = await liveParticipants(postId).catch(() => null);
-        if (participants === null) continue;
-        if (participants.length) await writeCounts(new Map([[postId, participants.length]]));
-        else await endChat(postId);
-      }
+      await withSweepLock(VOICE_CHAT_SWEEP_LOCK, sweepVoiceChats);
     } catch (error) {
       console.error("voice chat sweep failed", error);
     } finally {
@@ -473,4 +440,42 @@ export function startVoiceChatSweeper() {
   const timer = setInterval(() => void sweep(), SWEEP_INTERVAL_MS);
   timer.unref();
   return () => clearInterval(timer);
+}
+
+async function sweepVoiceChats() {
+  const open = await db.select({ postId: voiceChats.postId }).from(voiceChats)
+    .where(isNull(voiceChats.endedAt))
+    .limit(500);
+  if (!open.length) return;
+  const moderated = await db.select({ postId: voiceChats.postId }).from(voiceChats)
+    .innerJoin(posts, eq(posts.id, voiceChats.postId))
+    .innerJoin(users, eq(users.id, voiceChats.hostId))
+    .where(and(isNull(voiceChats.endedAt), or(isNotNull(posts.hiddenAt), isNotNull(users.bannedAt))));
+  for (const { postId } of moderated) await endChat(postId);
+  const live = new Map((await rooms().listRooms(open.map(({ postId }) => postId)))
+    .map((room) => [room.name, room.numParticipants]));
+  await writeCounts(new Map(open.map(({ postId }) => [postId, live.get(postId) ?? 0])));
+  for (const { postId } of open) {
+    if (!live.get(postId)) continue;
+    const participants = await liveParticipants(postId).catch(() => []);
+    const ids = participants.map((participant) => participant.identity).filter((id) => z.uuid().safeParse(id).success);
+    if (!ids.length) continue;
+    const allowed = new Set((await db.select({ id: users.id }).from(users)
+      .where(and(inArray(users.id, ids), isNull(users.bannedAt)))).map(({ id }) => id));
+    for (const id of ids)
+      if (!allowed.has(id)) await rooms().removeParticipant(postId, id).catch(() => undefined);
+  }
+  const expired = await db.select({ postId: voiceChats.postId }).from(voiceChats)
+    .where(and(
+      isNull(voiceChats.endedAt),
+      eq(voiceChats.participantCount, 0),
+      lt(voiceChats.emptySince, new Date(Date.now() - EMPTY_GRACE_MS)),
+    ))
+    .limit(100);
+  for (const { postId } of expired) {
+    const participants = await liveParticipants(postId).catch(() => null);
+    if (participants === null) continue;
+    if (participants.length) await writeCounts(new Map([[postId, participants.length]]));
+    else await endChat(postId);
+  }
 }

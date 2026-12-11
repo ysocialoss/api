@@ -20,6 +20,7 @@ import {
   rooms,
   voiceChatsEnabled,
 } from "./voice-chats.ts";
+import { DM_CALL_SWEEP_LOCK, withSweepLock } from "./sweep-lock.ts";
 
 const RING_MS = 30_000;
 const EMPTY_GRACE_MS = 10_000;
@@ -282,27 +283,7 @@ export function startDmCallSweeper() {
     if (running) return;
     running = true;
     try {
-      await db.execute(sql`delete from dm_call_rings where rings_until < now() - interval '1 minute'`);
-      const open = await db.select({ id: dmCalls.id, conversationId: dmCalls.conversationId }).from(dmCalls)
-        .where(sql`${dmCalls.endedAt} is null`)
-        .limit(500);
-      if (!open.length) return;
-      const live = new Map((await rooms().listRooms(open.map((call) => roomOf(call.conversationId))))
-        .map((room) => [room.name, room.numParticipants]));
-      await writeCounts(new Map(open.map((call) => [call.conversationId, live.get(roomOf(call.conversationId)) ?? 0])));
-      const expired = await db.select({ id: dmCalls.id, conversationId: dmCalls.conversationId }).from(dmCalls)
-        .where(and(
-          sql`${dmCalls.endedAt} is null`,
-          eq(dmCalls.participantCount, 0),
-          sql`${dmCalls.emptySince} < ${new Date(Date.now() - EMPTY_GRACE_MS)}`,
-        ))
-        .limit(100);
-      for (const call of expired) {
-        const participants = await liveParticipants(roomOf(call.conversationId)).catch(() => null);
-        if (participants === null) continue;
-        if (participants.length) await writeCounts(new Map([[call.conversationId, participants.length]]));
-        else await endDmCall(call.id, call.conversationId);
-      }
+      await withSweepLock(DM_CALL_SWEEP_LOCK, sweepDmCalls);
     } catch (error) {
       console.error("dm call sweep failed", error);
     } finally {
@@ -312,4 +293,28 @@ export function startDmCallSweeper() {
   const timer = setInterval(() => void sweep(), SWEEP_INTERVAL_MS);
   timer.unref();
   return () => clearInterval(timer);
+}
+
+async function sweepDmCalls() {
+  await db.execute(sql`delete from dm_call_rings where rings_until < now() - interval '1 minute'`);
+  const open = await db.select({ id: dmCalls.id, conversationId: dmCalls.conversationId }).from(dmCalls)
+    .where(sql`${dmCalls.endedAt} is null`)
+    .limit(500);
+  if (!open.length) return;
+  const live = new Map((await rooms().listRooms(open.map((call) => roomOf(call.conversationId))))
+    .map((room) => [room.name, room.numParticipants]));
+  await writeCounts(new Map(open.map((call) => [call.conversationId, live.get(roomOf(call.conversationId)) ?? 0])));
+  const expired = await db.select({ id: dmCalls.id, conversationId: dmCalls.conversationId }).from(dmCalls)
+    .where(and(
+      sql`${dmCalls.endedAt} is null`,
+      eq(dmCalls.participantCount, 0),
+      sql`${dmCalls.emptySince} < ${new Date(Date.now() - EMPTY_GRACE_MS)}`,
+    ))
+    .limit(100);
+  for (const call of expired) {
+    const participants = await liveParticipants(roomOf(call.conversationId)).catch(() => null);
+    if (participants === null) continue;
+    if (participants.length) await writeCounts(new Map([[call.conversationId, participants.length]]));
+    else await endDmCall(call.id, call.conversationId);
+  }
 }
