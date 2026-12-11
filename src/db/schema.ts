@@ -27,6 +27,8 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 
+export type PresenceStatus = "online" | "idle" | "dnd" | "offline";
+
 export const userRole = pgEnum("user_role", ["admin", "moderator", "user"]);
 
 export const notificationKind = pgEnum("notification_kind", [
@@ -78,6 +80,7 @@ export const users = pgTable(
     dmOptedOut: boolean("dm_opted_out").notNull().default(false),
     dmReadReceipts: boolean("dm_read_receipts").notNull().default(true),
     hideNotificationContent: boolean("hide_notification_content").notNull().default(false),
+    presenceStatus: text("presence_status").$type<PresenceStatus>().notNull().default("online"),
     mutedNotificationKinds: text("muted_notification_kinds").$type<(typeof notificationKind.enumValues)[number]>().array().notNull().default(sql`'{}'::text[]`),
     navigation: text().array(),
     avatarKey: text("avatar_key"),
@@ -114,6 +117,7 @@ export const users = pgTable(
     ),
     check("users_bio_check", sql`char_length(${table.bio}) <= 2000`),
     check("users_colour_check", sql`${table.colour} ~ '^#[0-9A-Fa-f]{6}$'`),
+    check("users_presence_status_check", sql`${table.presenceStatus} in ('online', 'idle', 'dnd', 'offline')`),
   ],
 );
 

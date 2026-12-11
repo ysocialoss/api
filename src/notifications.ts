@@ -6,7 +6,6 @@ import {
   notifications,
   notificationKind,
   posts,
-  pushDeliveries,
   pushSubscriptions,
   users,
 } from "./db/schema.ts";
@@ -223,8 +222,6 @@ router.get("/push", async (req, res) => {
     ? await db
         .select({
           id: pushSubscriptions.id,
-          mutedUntil: pushSubscriptions.mutedUntil,
-          mutedForever: pushSubscriptions.mutedForever,
         })
         .from(pushSubscriptions)
         .where(
@@ -240,8 +237,6 @@ router.get("/push", async (req, res) => {
     promptDismissed: user.promptDismissed,
     hideContent: user.hideContent,
     subscribed: !!subscription,
-    mutedUntil: subscription?.mutedUntil ?? null,
-    mutedForever: subscription?.mutedForever ?? false,
   });
 });
 router.put("/push/prompt-dismissal", async (req, res) => {
@@ -271,51 +266,9 @@ router.put("/push", async (req, res) => {
       target: pushSubscriptions.endpoint,
       set: {
         ...values,
-        mutedUntil: sql`case when ${pushSubscriptions.userId} = ${user.id} then ${pushSubscriptions.mutedUntil} else null end`,
-        mutedForever: sql`case when ${pushSubscriptions.userId} = ${user.id} then ${pushSubscriptions.mutedForever} else false end`,
       },
     });
   res.sendStatus(204);
-});
-router.patch("/push/mute", async (req, res) => {
-  const user = await requireUser(req);
-  const input = z
-    .strictObject({
-      endpoint: endpointSchema,
-      duration: z.enum(["1h", "8h", "24h", "1w", "forever", "off"]),
-    })
-    .safeParse(req.body);
-  if (!input.success) throw new AuthError(400, "invalid_push_mute");
-  const { endpoint, duration } = input.data;
-  const muteHours = { "1h": 1, "8h": 8, "24h": 24, "1w": 168 } as const;
-  const mutedUntil =
-    duration in muteHours
-      ? new Date(Date.now() + muteHours[duration as keyof typeof muteHours] * 3600_000)
-      : null;
-  const saved = await db.transaction(async (tx) => {
-    const [saved] = await tx
-      .update(pushSubscriptions)
-      .set({ mutedUntil, mutedForever: duration === "forever" })
-      .where(
-        and(
-          eq(pushSubscriptions.endpoint, endpoint),
-          eq(pushSubscriptions.userId, user.id),
-          eq(pushSubscriptions.sessionHash, hash(sessionToken(req))),
-        ),
-      )
-      .returning({
-        id: pushSubscriptions.id,
-        mutedUntil: pushSubscriptions.mutedUntil,
-        mutedForever: pushSubscriptions.mutedForever,
-      });
-    if (!saved) throw new AuthError(404, "push_subscription_not_found");
-    if (duration !== "off")
-      await tx
-        .delete(pushDeliveries)
-        .where(eq(pushDeliveries.subscriptionId, saved.id));
-    return { mutedUntil: saved.mutedUntil, mutedForever: saved.mutedForever };
-  });
-  res.json(saved);
 });
 router.delete("/push", async (req, res) => {
   const user = await requireUser(req);

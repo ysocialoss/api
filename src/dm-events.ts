@@ -8,6 +8,7 @@ const change = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("devices") }),
   z.strictObject({ type: z.literal("notifications") }),
   z.strictObject({ type: z.literal("previews"), hidden: z.boolean() }),
+  z.strictObject({ type: z.literal("status"), status: z.enum(["online", "idle", "dnd", "offline"]) }),
 ]);
 export const dmEvent = z.strictObject({ userId: z.uuid(), change });
 type Change = z.infer<typeof change>;

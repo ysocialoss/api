@@ -272,40 +272,11 @@ test("notifications flow from actions to a private inbox and durable push delive
       0,
     );
 
-    // Mute persists per browser, suppresses push, and keeps inbox activity.
-    const mute = (duration, user = owner) =>
-      request("/api/notifications/push/mute", {
-        method: "PATCH",
-        user,
-        body: { endpoint: subscription.endpoint, duration },
-      });
-    assert.equal((await mute("invalid")).status, 400);
-    assert.equal((await mute("1h", stranger)).status, 404);
-    for (const hours of [1, 8]) {
-      const response = await mute(`${hours}h`);
-      assert.equal(response.status, 200);
-      const result = await response.json();
-      assert.ok(
-        Math.abs(
-          new Date(result.mutedUntil).getTime() - Date.now() - hours * 3600_000,
-        ) < 5000,
-      );
-      assert.equal(result.mutedForever, false);
-    }
-    assert.equal((await mute("forever")).status, 200);
-    await request("/api/notifications/push", {
-      method: "PUT",
-      body: subscription,
-    });
-    assert.equal(
-      (
-        await json(
-          `/api/notifications/push?endpoint=${encodeURIComponent(subscription.endpoint)}`,
-        )
-      ).mutedForever,
-      true,
-    );
-    // Record a new event in a transaction to prove mute suppresses queue creation.
+    const setStatus = (status, user = owner) =>
+      request("/api/presence", { method: "PUT", user, body: { status } });
+    assert.equal((await setStatus("invalid")).status, 400);
+    assert.deepEqual(await (await setStatus("dnd")).json(), { status: "dnd" });
+    assert.deepEqual(await json("/api/presence"), { status: "dnd" });
     const { recordNotification } =
       await import("../src/notification-events.ts");
     await database.db.transaction((tx) =>
@@ -314,46 +285,42 @@ test("notifications flow from actions to a private inbox and durable push delive
         actorId: stranger.id,
         kind: "repost",
         postId: post.id,
-        subject: "muted-event",
+        subject: "dnd-event",
       }),
     );
     assert.equal(
       (await pool.query("SELECT * FROM push_deliveries")).rowCount,
       0,
     );
-    await pool.query("DELETE FROM notifications WHERE subject = 'muted-event'");
-    await mute("1h");
-    await pool.query(
-      "UPDATE push_subscriptions SET muted_until = now() - interval '1 second'",
+    assert.equal(
+      (await pool.query("SELECT * FROM notifications WHERE subject = 'dnd-event'")).rowCount,
+      1,
     );
+    await pool.query("DELETE FROM notifications WHERE subject = 'dnd-event'");
+    await setStatus("online");
     await database.db.transaction((tx) =>
       recordNotification(tx, {
         recipientId: owner.id,
         actorId: stranger.id,
         kind: "repost",
         postId: post.id,
-        subject: "expired-mute",
+        subject: "queued-event",
       }),
     );
     assert.equal(
       (await pool.query("SELECT * FROM push_deliveries")).rowCount,
       1,
     );
-    await mute("forever");
+    await setStatus("dnd");
     await flushPushDeliveries(async () => {
-      assert.fail("Muted queued push must not be delivered");
+      assert.fail("Queued push must not be delivered during do not disturb");
     });
     assert.equal(
       (await pool.query("SELECT * FROM push_deliveries")).rowCount,
       0,
     );
-    await pool.query(
-      "DELETE FROM notifications WHERE subject = 'expired-mute'",
-    );
-    assert.deepEqual(await (await mute("off")).json(), {
-      mutedUntil: null,
-      mutedForever: false,
-    });
+    await pool.query("DELETE FROM notifications WHERE subject = 'queued-event'");
+    await setStatus("online");
 
     // A temporary provider failure remains queued, then expires cleanly on 410.
     await action(`/api/posts/${post.id}/like`, "PUT", stranger);
