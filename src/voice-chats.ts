@@ -65,6 +65,14 @@ function grants(canSpeak: boolean) {
   };
 }
 
+export async function othersInRoom(postId: string, hostId: string) {
+  try {
+    return (await liveParticipants(postId)).filter((participant) => participant.identity !== hostId).length;
+  } catch {
+    return null;
+  }
+}
+
 async function liveParticipants(postId: string) {
   try {
     return await rooms().listParticipants(postId);
@@ -324,7 +332,7 @@ router.post("/:postId/mute/:userId", async (req, res) => {
 });
 
 /**
- * Anyone in the chat can vote to remove someone other than the host. More than half of the
+ * Anyone in the chat can vote to remove someone other than the host. Three quarters of the
  * other people in the room must agree, and at least two of them. Votes are shown on the
  * target as an attribute, so everyone sees the tally.
  */
@@ -340,7 +348,7 @@ router.post("/:postId/kick-vote/:userId", async (req, res) => {
   if (!inRoom(participants, user.id)) throw new AuthError(409, "not_in_voice_chat");
   if (!inRoom(participants, target.data)) throw new AuthError(404, "voice_chat_participant_not_found");
   const present = participants.map((participant) => participant.identity).filter((id) => id !== target.data);
-  const needed = Math.max(2, Math.floor(present.length / 2) + 1);
+  const needed = Math.max(2, Math.ceil(present.length * 0.75));
   if (present.length < needed) throw new AuthError(409, "vote_kick_unavailable");
 
   const voters = await db.transaction(async (tx) => {

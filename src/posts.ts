@@ -49,7 +49,7 @@ import {
   voiceChats,
   voiceChatInvitees,
 } from "./db/schema.ts";
-import { closeVoiceChatRoom, voiceChatsEnabled } from "./voice-chats.ts";
+import { closeVoiceChatRoom, othersInRoom, voiceChatsEnabled } from "./voice-chats.ts";
 import { requireUser, requireApprovedUser, readViewerId } from "./auth/request.ts";
 import { AuthError } from "./auth/provider.ts";
 import { userSelection } from "./user-data.ts";
@@ -131,7 +131,8 @@ async function startVoiceChat(tx: Transaction, postId: string, hostId: string, i
     .where(and(eq(voiceChats.hostId, hostId), isNull(voiceChats.endedAt)))
     .for("update");
   if (live) {
-    if (live.participantCount > 0) throw new AuthError(409, "voice_chat_already_live");
+    const others = (await othersInRoom(live.postId, hostId)) ?? live.participantCount;
+    if (others > 0) throw new AuthError(409, "voice_chat_already_live");
     await tx.update(voiceChats).set({ endedAt: new Date(), participantCount: 0 }).where(eq(voiceChats.postId, live.postId));
     await publishLiveChange(tx, [live.postId]);
     void closeVoiceChatRoom(live.postId);

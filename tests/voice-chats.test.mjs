@@ -133,13 +133,22 @@ test("voice chat posts: audiences, tokens, host controls and webhooks", async ()
     assert.equal(friendsChat.voiceChat.audience, "friends");
     assert.equal(friendsChat.voiceChat.endedAt, null);
     await pool.query("UPDATE voice_chats SET participant_count = 1 WHERE post_id = $1", [friendsChat.id]);
+    livekit.rooms.set(friendsChat.id, new Set([friend.id]));
     await startChat(host, "second", { audience: "public" }, 409);
+    livekit.rooms.delete(friendsChat.id);
     await pool.query("UPDATE voice_chats SET participant_count = 0 WHERE post_id = $1", [friendsChat.id]);
     const emptyFirst = await startChat(friend, "empty first", { audience: "public" });
     const replacement = await startChat(friend, "replaces the empty one", { audience: "public" });
     const { rows: [replaced] } = await pool.query("SELECT ended_at FROM voice_chats WHERE post_id = $1", [emptyFirst.id]);
     assert.ok(replaced.ended_at);
     await expect(`/api/voice-chats/${replacement.id}/end`, { user: friend, method: "POST" }, 204);
+    const ghost = await startChat(friend, "left behind", { audience: "public" });
+    await pool.query("UPDATE voice_chats SET participant_count = 1 WHERE post_id = $1", [ghost.id]);
+    livekit.rooms.set(ghost.id, new Set([friend.id]));
+    const afterGhost = await startChat(friend, "after a stale connection", { audience: "public" });
+    const { rows: [ghostRow] } = await pool.query("SELECT ended_at FROM voice_chats WHERE post_id = $1", [ghost.id]);
+    assert.ok(ghostRow.ended_at);
+    await expect(`/api/voice-chats/${afterGhost.id}/end`, { user: friend, method: "POST" }, 204);
 
     await expect(`/api/posts/${friendsChat.id}`, { user: friend });
     await expect(`/api/posts/${friendsChat.id}`, { user: stranger }, 404);
@@ -232,15 +241,17 @@ test("voice chat posts: audiences, tokens, host controls and webhooks", async ()
     // Nobody can vote out the host or themselves.
     await expect(`/api/voice-chats/${publicChat.id}/kick-vote/${host.id}`, { user: friend, method: "POST", body: { vote: true } }, 400);
     await expect(`/api/voice-chats/${publicChat.id}/kick-vote/${friend.id}`, { user: friend, method: "POST", body: { vote: true } }, 400);
-    // Three others in the room: two votes remove the stranger. A vote can be taken back.
+    // Three others in the room: three quarters of them, so all three votes remove the stranger. A vote can be taken back.
     let tally = await expect(`/api/voice-chats/${publicChat.id}/kick-vote/${stranger.id}`, { user: friend, method: "POST", body: { vote: true } });
-    assert.deepEqual(tally, { votes: 1, needed: 2, kicked: false });
+    assert.deepEqual(tally, { votes: 1, needed: 3, kicked: false });
     assert.deepEqual(JSON.parse(updates().at(-1).input.attributes.kickVotes), [friend.id]);
     tally = await expect(`/api/voice-chats/${publicChat.id}/kick-vote/${stranger.id}`, { user: friend, method: "POST", body: { vote: false } });
     assert.equal(tally.votes, 0);
     await expect(`/api/voice-chats/${publicChat.id}/kick-vote/${stranger.id}`, { user: friend, method: "POST", body: { vote: true } });
     tally = await expect(`/api/voice-chats/${publicChat.id}/kick-vote/${stranger.id}`, { user: invitee, method: "POST", body: { vote: true } });
-    assert.deepEqual(tally, { votes: 2, needed: 2, kicked: true });
+    assert.deepEqual(tally, { votes: 2, needed: 3, kicked: false });
+    tally = await expect(`/api/voice-chats/${publicChat.id}/kick-vote/${stranger.id}`, { user: host, method: "POST", body: { vote: true } });
+    assert.deepEqual(tally, { votes: 3, needed: 3, kicked: true });
     assert.equal(livekit.rooms.get(publicChat.id).has(stranger.id), false);
     await expect(`/api/voice-chats/${publicChat.id}/token`, { user: stranger, method: "POST" }, 403);
     // With only one other person left, a vote kick is not possible.
