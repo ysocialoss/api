@@ -441,6 +441,16 @@ router.get("/muted", async (req, res) => {
   res.json({ ids: rows.map(({ id }) => id) });
 });
 
+router.get("/conversations/:id/unread-messages", async (req, res) => {
+  const viewer = await requireApprovedUser(req);
+  const id = parseInput(identifier, req.params.id);
+  await readConversation(viewer.id, id);
+  const rows = await db.select({ subject: notifications.subject }).from(notifications).where(and(
+    eq(notifications.recipientId, viewer.id), eq(notifications.conversationId, id), unreadMessageNotification,
+  ));
+  res.json({ ids: rows.flatMap(({ subject }) => subject ? [subject] : []) });
+});
+
 router.put("/conversations/:id/mute", async (req, res) => {
   const viewer = await requireUser(req);
   const id = parseInput(identifier, req.params.id);

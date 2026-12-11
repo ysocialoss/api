@@ -427,6 +427,9 @@ test("DMs preserve legacy notifications and update live readers across API repli
       const read = await post(alice);
       await request(bob, path + "/read", { method: "PUT", body: { deviceId: bob.device.id, messageIds: [read.id] }, device: bob.device, binding: JSON.stringify([read.id]), status: 204 });
       assert.deepEqual(await flush(), []);
+      const unread = await request(bob, path + "/unread-messages");
+      assert.ok(unread.ids.includes(first.id));
+      assert.ok(!unread.ids.includes(read.id));
       const gone = await post(alice);
       await request(alice, path + "/messages/" + gone.id, { method: "DELETE", status: 204 });
       assert.deepEqual(await flush(), []);
