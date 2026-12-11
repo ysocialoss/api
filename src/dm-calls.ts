@@ -4,7 +4,7 @@ import { z } from "zod";
 import { db } from "./db/index.ts";
 import { dmCallRings, dmCalls, notifications, users } from "./db/schema.ts";
 import { AuthError } from "./auth/provider.ts";
-import { requireUser } from "./auth/request.ts";
+import { requireApprovedUser, requireUser } from "./auth/request.ts";
 import { blockState } from "./blocks.ts";
 import { publishDmChange } from "./dm-events.ts";
 import { recordNotification } from "./notification-events.ts";
@@ -167,12 +167,12 @@ const conversationId = (value: unknown) => {
 };
 
 router.get("/calls", async (req, res) => {
-  const user = await requireUser(req);
+  const user = await requireApprovedUser(req);
   res.json({ calls: await readCalls(user.id) });
 });
 
 router.get("/conversations/:id/call", async (req, res) => {
-  const user = await requireUser(req);
+  const user = await requireApprovedUser(req);
   const [call] = await readCalls(user.id, conversationId(req.params.id));
   res.json({ call: call ?? null });
 });

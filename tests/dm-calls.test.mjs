@@ -101,7 +101,7 @@ test("dm calls: ringing, joining, declining and ending", async () => {
       fetch(base + path, {
         method,
         headers: {
-          Origin: env.APP_ORIGIN,
+          ...(method === "GET" ? {} : { Origin: env.APP_ORIGIN }),
           ...(user ? { Cookie: `session=${user.token}` } : {}),
           "Content-Type": "application/json",
         },
