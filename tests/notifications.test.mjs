@@ -277,6 +277,18 @@ test("notifications flow from actions to a private inbox and durable push delive
     assert.equal((await setStatus("invalid")).status, 400);
     assert.deepEqual(await (await setStatus("dnd")).json(), { status: "dnd" });
     assert.deepEqual(await json("/api/presence"), { status: "dnd" });
+    const shownTo = async (viewer, target) =>
+      (await (await request(`/api/presence/users?ids=${target.id}`, { user: viewer, origin: null })).json()).statuses[target.id];
+    assert.equal(await shownTo(stranger, owner), "offline");
+    assert.equal((await request("/api/presence/seen", { method: "POST", user: owner, body: { away: false } })).status, 204);
+    assert.equal(await shownTo(stranger, owner), "dnd");
+    await setStatus("online");
+    assert.equal(await shownTo(stranger, owner), "online");
+    await request("/api/presence/seen", { method: "POST", user: owner, body: { away: true } });
+    assert.equal(await shownTo(stranger, owner), "idle");
+    await pool.query("UPDATE users SET presence_seen_at = now() - interval '10 minutes' WHERE id = $1", [owner.id]);
+    assert.equal(await shownTo(stranger, owner), "offline");
+    await setStatus("dnd");
     const { recordNotification } =
       await import("../src/notification-events.ts");
     await database.db.transaction((tx) =>
