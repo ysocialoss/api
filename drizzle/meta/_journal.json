@@ -708,6 +708,13 @@
       "when": 1795974900000,
       "tag": "0105_presence_status",
       "breakpoints": true
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1795975000000,
+      "tag": "0106_dm_calls",
+      "breakpoints": true
     }
   ]
 }

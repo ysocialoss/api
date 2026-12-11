@@ -16,6 +16,7 @@ import { blockState } from "./blocks.ts";
 import { voiceChatAllowedSql } from "./post-data.ts";
 import { publishLiveChange } from "./live-events.ts";
 import { userSelection } from "./user-data.ts";
+import { dmCallConversation, scheduleDmCallSync } from "./dm-calls.ts";
 
 const TOKEN_TTL_SECONDS = 10 * 60;
 // A chat nobody has been in for this long is over.
@@ -36,7 +37,7 @@ function apiUrl() {
 }
 
 let roomService: RoomServiceClient | undefined;
-function rooms() {
+export function rooms() {
   if (!voiceChatsEnabled()) throw new AuthError(503, "voice_chats_unavailable");
   roomService ??= new RoomServiceClient(apiUrl(), env.LIVEKIT_API_KEY, env.LIVEKIT_API_SECRET, {
     requestTimeout: LIVEKIT_TIMEOUT_SECONDS,
@@ -65,6 +66,28 @@ function grants(canSpeak: boolean) {
   };
 }
 
+export async function mintRoomToken(room: string, userId: string, canSpeak: boolean) {
+  const [profile] = await db.select(userSelection).from(users).where(eq(users.id, userId));
+  const token = new AccessToken(env.LIVEKIT_API_KEY, env.LIVEKIT_API_SECRET, {
+    identity: userId,
+    name: profile?.displayName || profile?.handle || "",
+    metadata: JSON.stringify({ handle: profile?.handle ?? "", avatarUrl: profile?.avatarUrl ?? null }),
+    attributes: canSpeak ? {} : { hostMuted: "1" },
+    ttl: TOKEN_TTL_SECONDS,
+  });
+  token.addGrant({
+    room,
+    roomJoin: true,
+    ...grants(canSpeak),
+    canUpdateOwnMetadata: false,
+  });
+  return {
+    url: env.LIVEKIT_URL,
+    token: await token.toJwt(),
+    expiresAt: new Date(Date.now() + TOKEN_TTL_SECONDS * 1000).toISOString(),
+  };
+}
+
 export async function othersInRoom(postId: string, hostId: string) {
   try {
     return (await liveParticipants(postId)).filter((participant) => participant.identity !== hostId).length;
@@ -73,7 +96,7 @@ export async function othersInRoom(postId: string, hostId: string) {
   }
 }
 
-async function liveParticipants(postId: string) {
+export async function liveParticipants(postId: string) {
   try {
     return await rooms().listParticipants(postId);
   } catch (error) {
@@ -138,7 +161,11 @@ export async function endChat(postId: string) {
   return ended;
 }
 
-function cachedIdentities(postId: string) {
+export function forgetRoomReads(room: string) {
+  participantReads.delete(room);
+}
+
+export function cachedIdentities(postId: string) {
   const now = Date.now();
   const hit = participantReads.get(postId);
   if (hit && now - hit.at < PARTICIPANTS_CACHE_MS) return hit.identities;
@@ -239,26 +266,7 @@ router.post("/:postId/token", async (req, res) => {
   const inside = participants.some((participant) => participant.identity === user.id);
   if (!inside && participants.length >= env.VOICE_CHAT_MAX_PARTICIPANTS)
     throw new AuthError(409, "voice_chat_full");
-  const [profile] = await db.select(userSelection).from(users).where(eq(users.id, user.id));
-  const token = new AccessToken(env.LIVEKIT_API_KEY, env.LIVEKIT_API_SECRET, {
-    identity: user.id,
-    name: profile?.displayName || profile?.handle || "",
-    metadata: JSON.stringify({ handle: profile?.handle ?? "", avatarUrl: profile?.avatarUrl ?? null }),
-    attributes: chat.mutedIds.includes(user.id) ? { hostMuted: "1" } : {},
-    ttl: TOKEN_TTL_SECONDS,
-  });
-  token.addGrant({
-    room: chat.postId,
-    roomJoin: true,
-    ...grants(!chat.mutedIds.includes(user.id)),
-    // Attributes (deafened, host mute, kick votes) are set by the server only.
-    canUpdateOwnMetadata: false,
-  });
-  res.json({
-    url: env.LIVEKIT_URL,
-    token: await token.toJwt(),
-    expiresAt: new Date(Date.now() + TOKEN_TTL_SECONDS * 1000).toISOString(),
-  });
+  res.json(await mintRoomToken(chat.postId, user.id, !chat.mutedIds.includes(user.id)));
 });
 
 router.post("/:postId/end", async (req, res) => {
@@ -402,7 +410,11 @@ voiceChatWebhooks.post("/livekit", express.raw({ type: () => true, limit: "64kb"
     throw new AuthError(401, "invalid_signature");
   }
   const postId = event.room?.name;
-  if (postId && z.uuid().safeParse(postId).success) {
+  const conversationId = dmCallConversation(postId);
+  if (conversationId) {
+    if (event.event === "participant_joined" || event.event === "participant_left" || event.event === "room_finished")
+      scheduleDmCallSync(conversationId);
+  } else if (postId && z.uuid().safeParse(postId).success) {
     if (event.event === "participant_joined" || event.event === "room_finished") scheduleSync(postId);
     else if (event.event === "participant_left") scheduleSync(postId, event.participant?.sid || undefined);
   }

@@ -87,3 +87,23 @@ test("likes and reposts of a reply say reply instead of post", () => {
   assert.equal(body("friends_repost", true), "Alice reposted your reply to friends");
   assert.equal(body("follow", true), "Alice followed you");
 });
+
+test("call pushes name the caller and open the conversation", () => {
+  const event = {
+    notification: { id: "notification", kind: "dm_call", conversationId: "conversation", postId: null, recipientId: "recipient" },
+    actor: { displayName: "Alice", handle: "alice", avatarUrl: "/avatar/alice" },
+    content: null,
+    hideContent: true,
+    hasGif: false,
+    hasVoice: false,
+  };
+  assert.deepEqual(pushNotificationContent({ ...event, group: null }), {
+    id: "notification",
+    title: "ysocial",
+    body: "Alice is calling you",
+    icon: "/avatar/alice",
+    url: "/messages/conversation",
+  });
+  assert.equal(pushNotificationContent({ ...event, group: "Crew" }).body, "Alice is calling in Crew");
+  assert.equal(pushNotificationContent({ ...event, group: "" }).body, "Alice is calling in a group chat");
+});

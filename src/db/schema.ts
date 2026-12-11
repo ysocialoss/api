@@ -43,6 +43,7 @@ export const notificationKind = pgEnum("notification_kind", [
   "friends_repost",
   "friend",
   "voice_chat_invite",
+  "dm_call",
 ]);
 export const moderationActivity = pgTable("moderation_activity", {
   id: uuid().defaultRandom().primaryKey(),
@@ -559,6 +560,45 @@ export const voiceChats = pgTable(
   ],
 );
 
+export const dmCalls = pgTable(
+  "dm_calls",
+  {
+    id: uuid().defaultRandom().primaryKey(),
+    conversationId: uuid("conversation_id")
+      .notNull()
+      .references(() => dmConversations.id, { onDelete: "cascade" }),
+    startedBy: uuid("started_by")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    participantCount: integer("participant_count").notNull().default(0),
+    startedAt: timestamp("started_at", { withTimezone: true, precision: 3 }).notNull().defaultNow(),
+    emptySince: timestamp("empty_since", { withTimezone: true, precision: 3 }).defaultNow(),
+    endedAt: timestamp("ended_at", { withTimezone: true, precision: 3 }),
+  },
+  (table) => [
+    uniqueIndex("dm_calls_conversation_live_idx").on(table.conversationId).where(sql`${table.endedAt} is null`),
+    index("dm_calls_empty_idx").on(table.emptySince).where(sql`${table.endedAt} is null`),
+    check("dm_calls_count_check", sql`${table.participantCount} >= 0`),
+  ],
+);
+
+export const dmCallRings = pgTable(
+  "dm_call_rings",
+  {
+    callId: uuid("call_id")
+      .notNull()
+      .references(() => dmCalls.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    ringsUntil: timestamp("rings_until", { withTimezone: true, precision: 3 }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.callId, table.userId] }),
+    index("dm_call_rings_user_idx").on(table.userId),
+  ],
+);
+
 export const voiceChatInvitees = pgTable(
   "voice_chat_invitees",
   {
@@ -902,7 +942,7 @@ export const notifications = pgTable(
     check(
       "notifications_subject_check",
       sql`case
-        when ${table.kind}::text in ('dm_invite', 'dm_message') then ${table.conversationId} is not null and ${table.postId} is null
+        when ${table.kind}::text in ('dm_invite', 'dm_message', 'dm_call') then ${table.conversationId} is not null and ${table.postId} is null
         when ${table.kind}::text in ('follow', 'friend') then ${table.conversationId} is null and ${table.postId} is null
         else ${table.conversationId} is null and ${table.postId} is not null
       end`,

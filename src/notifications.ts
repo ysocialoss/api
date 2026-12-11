@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { and, desc, eq, isNull, lt, notInArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, lt, ne, notInArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "./db/index.ts";
 import {
@@ -113,6 +113,7 @@ router.get("/", async (req, res) => {
     .where(
       and(
         eq(notifications.recipientId, userId),
+        ne(notifications.kind, "dm_call"),
         visibleKind,
         notBlockedSql(userId, notifications.actorId),
         unread ? isNull(notifications.readAt) : undefined,
@@ -133,7 +134,7 @@ router.get("/", async (req, res) => {
     .select({ value: sql<number>`count(*)::int` })
     .from(notifications)
     .where(
-      and(eq(notifications.recipientId, userId), visibleKind, isNull(notifications.readAt)),
+      and(eq(notifications.recipientId, userId), ne(notifications.kind, "dm_call"), visibleKind, isNull(notifications.readAt)),
     );
   const page = rows.slice(0, 20),
     last = page.at(-1);
