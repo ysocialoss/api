@@ -8,7 +8,7 @@ import { AuthError } from "./auth/provider.ts";
 import { requireApprovedUser, requireUser } from "./auth/request.ts";
 import { db } from "./db/index.ts";
 import { type DmSystemEvent, dmAttachments, dmCallParticipants, dmCalls, dmConversations, dmDevices, dmMembers, dmMessages, dmPollVotes, dmReactions, dmReceipts, mediaDeletions, notifications, users } from "./db/schema.ts";
-import { activeMembers, insertSystemMessage, latestSequence, memberOf } from "./dm-members.ts";
+import { activeMemberIds, activeMembers, insertSystemMessage, latestSequence, memberOf } from "./dm-members.ts";
 import { discardStagedUpload, stageMediaUpload } from "./storage/media-lifecycle.ts";
 import { getAvatar, requireAvatarStorage } from "./storage/r2.ts";
 import {
@@ -278,10 +278,26 @@ router.post("/devices/reset", async (req, res) => {
     }
     await tx.delete(dmDevices).where(and(roster, pending));
     await tx.update(users).set({ dmGeneration: generation }).where(eq(users.id, viewer.id));
+    await announceIdentityChange(tx, viewer.id, input.id);
     await publishDmDeviceChange(tx, viewer.id);
   });
   res.sendStatus(204);
 });
+
+/**
+ * Notes the new security code in each of the user's chats, like "X's security code changed".
+ * The notes don't bump the chat or notify anyone; clients accept the new code on their own.
+ */
+async function announceIdentityChange(tx: Transaction, userId: string, deviceId: string) {
+  const conversations = await tx.select({ id: dmMembers.conversationId }).from(dmMembers)
+    .innerJoin(dmConversations, eq(dmConversations.id, dmMembers.conversationId))
+    .where(and(eq(dmMembers.userId, userId), isNull(dmMembers.leftAt), isNotNull(dmConversations.lastMessageAt)));
+  for (const { id } of conversations) {
+    const messageId = await insertSystemMessage(tx, id, deviceId, { type: "identity_changed", actorId: userId });
+    for (const memberId of await activeMemberIds(tx, id))
+      await publishDmChange(tx, memberId, { type: "conversation", id, roster: false, message: messageId });
+  }
+}
 
 const backfillQuery = z.strictObject({
   device: identifier,
@@ -910,12 +926,14 @@ function messageSelection(deviceId: string) {
   };
 }
 
-// A device sees messages encrypted for it plus the group's plaintext system events, from when its owner joined.
+// A device sees messages encrypted for it plus the plaintext system events, from when its owner joined.
+// Nobody sees the note about their own security code changing.
 function visibleTo(conversation: Loaded, deviceId: string) {
   return and(
     eq(dmMessages.conversationId, conversation.id), isNull(dmMessages.deletedAt),
     gt(dmMessages.sequence, conversation.self.joinedSequence),
     or(sql`${messageSelection(deviceId).envelope} is not null`, eq(dmMessages.kind, "system")),
+    sql`not (${dmMessages.kind} = 'system' and ${dmMessages.system} ->> 'type' = 'identity_changed' and ${dmMessages.senderId} = ${conversation.self.userId}::uuid)`,
   );
 }
 
@@ -1046,6 +1064,33 @@ router.get("/conversations/:id/messages/:messageId", async (req, res) => {
   ));
   if (!message) throw new AuthError(404, "dm_message_not_found");
   res.json({ message: (await withReactions([message], viewer.id))[0] });
+});
+
+// Clears every unread chat notification in chats the viewer is in, including ones for messages this
+// device can't open (sent before a chat reset). It sends no read receipts, since nothing was shown.
+// Requests and pending group invites are left alone so they stay under Requests.
+router.put("/read", async (req, res) => {
+  const viewer = await requireUser(req);
+  const { deviceId } = parseInput(z.strictObject({ deviceId: identifier }), req.body);
+  await requireDeviceAccess(req, viewer.id, deviceId, JSON.stringify(req.body));
+  const joined = db.select({ id: dmMembers.conversationId }).from(dmMembers)
+    .innerJoin(dmConversations, eq(dmConversations.id, dmMembers.conversationId))
+    .where(and(
+      eq(dmMembers.userId, viewer.id), isNull(dmMembers.leftAt),
+      or(
+        and(eq(dmConversations.kind, "group"), eq(dmMembers.status, "accepted")),
+        and(eq(dmConversations.kind, "direct"), eq(dmConversations.inviteStatus, "accepted")),
+      ),
+    ));
+  await db.transaction(async (tx) => {
+    const updated = await tx.update(notifications).set({ readAt: new Date() }).where(and(
+      eq(notifications.recipientId, viewer.id), isNull(notifications.readAt),
+      inArray(notifications.kind, ["dm_message", "dm_invite"]), inArray(notifications.conversationId, joined),
+    )).returning({ conversationId: notifications.conversationId });
+    const ids = new Set(updated.flatMap(({ conversationId }) => conversationId ? [conversationId] : []));
+    for (const id of ids) await publishDmChange(tx, viewer.id, { type: "conversation", id, roster: false, read: true });
+  });
+  res.sendStatus(204);
 });
 
 router.put("/conversations/:id/read", async (req, res) => {

@@ -17,6 +17,7 @@ import {
   integer,
   jsonb,
   index,
+  numeric,
   unique,
   uniqueIndex,
   pgTable,
@@ -212,7 +213,8 @@ export const dmMembers = pgTable("dm_members", {
 ]);
 
 export type DmSystemEvent = {
-  type: "created" | "added" | "removed" | "left" | "renamed" | "promoted" | "demoted" | "call";
+  // identity_changed: the actor reset their chat identity, so others see a new security code.
+  type: "created" | "added" | "removed" | "left" | "renamed" | "promoted" | "demoted" | "call" | "identity_changed";
   actorId: string;
   callId?: string;
   targetIds?: string[];
@@ -293,9 +295,10 @@ export const oauthTransactions = pgTable("oauth_transactions", {
   admin: boolean().notNull().default(false),
   verifier: text().notNull(),
   nonce: text().notNull(),
-  appRedirect: text("app_redirect"),
-  appChallenge: text("app_challenge"),
   inviteCode: text("invite_code"),
+  // Native app login: where to send the one-time code, and the PKCE challenge it is bound to.
+  appRedirect: text("app_redirect"),
+  appCodeChallenge: text("app_code_challenge"),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 });
 
@@ -427,14 +430,17 @@ export const authSessions = pgTable("auth_sessions", {
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 });
 
+// A finished native app login waiting to be redeemed at POST /auth/app/token. Holds what the
+// session needs; the session and its token are only created on redemption.
 export const appLoginCodes = pgTable("app_login_codes", {
   codeHash: text("code_hash").primaryKey(),
-  sessionHash: text("session_hash")
+  identityId: uuid("identity_id")
     .notNull()
-    .unique()
-    .references(() => authSessions.tokenHash, { onDelete: "cascade" }),
-  encryptedToken: text("encrypted_token").notNull(),
-  challenge: text().notNull(),
+    .references(() => authIdentities.id, { onDelete: "cascade" }),
+  sessionVersion: integer("session_version").notNull(),
+  encryptedTokens: text("encrypted_tokens").notNull(),
+  refreshAfter: timestamp("refresh_after", { withTimezone: true }).notNull(),
+  codeChallenge: text("code_challenge").notNull(),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 });
 
@@ -1438,3 +1444,30 @@ export const rateLimits = pgTable("rate_limits", {
   windowStart: timestamp("window_start", { withTimezone: true, precision: 3 }).notNull(),
   hits: integer().notNull(),
 });
+
+// Recurring company costs (hosting, domains, licences) tracked by admins. The calendar expands
+// each schedule into due dates from starts_on; nothing here is charged automatically.
+export const paymentFrequencies = ["daily", "monthly", "bimonthly", "yearly", "biennial"] as const;
+export const paymentSchedules = pgTable("payment_schedules", {
+  id: uuid().defaultRandom().primaryKey(),
+  name: text().notNull(),
+  payer: text().notNull(),
+  amount: numeric({ precision: 14, scale: 2, mode: "string" }).notNull(),
+  currency: text().notNull(),
+  frequency: text().$type<(typeof paymentFrequencies)[number]>().notNull(),
+  startsOn: date("starts_on", { mode: "string" }).notNull(),
+  endsOn: date("ends_on", { mode: "string" }),
+  notes: text().notNull().default(""),
+  authorId: uuid("author_id").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true, precision: 3 }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true, precision: 3 }).notNull().defaultNow(),
+}, (table) => [
+  index("payment_schedules_starts_on_idx").on(table.startsOn),
+  check("payment_schedules_name_check", sql`char_length(${table.name}) between 1 and 120`),
+  check("payment_schedules_payer_check", sql`char_length(${table.payer}) between 1 and 120`),
+  check("payment_schedules_amount_check", sql`${table.amount} >= 0`),
+  check("payment_schedules_currency_check", sql`${table.currency} ~ '^[A-Z]{3}$'`),
+  check("payment_schedules_frequency_check", sql`${table.frequency} in ('daily', 'monthly', 'bimonthly', 'yearly', 'biennial')`),
+  check("payment_schedules_ends_on_check", sql`${table.endsOn} is null or ${table.endsOn} >= ${table.startsOn}`),
+  check("payment_schedules_notes_check", sql`char_length(${table.notes}) <= 2000`),
+]);

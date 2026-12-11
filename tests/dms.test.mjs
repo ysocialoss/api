@@ -263,6 +263,25 @@ test("DMs preserve legacy notifications and update live readers across API repli
       await event("ready");
     });
 
+    await t.test("apps connect with a bearer token and no Origin; cookies still need the Origin", async () => {
+      const url = "ws://127.0.0.1:" + replica.address().port + "/api/dms/live";
+      const status = (headers) => new Promise((resolve) => {
+        const attempt = new WebSocket(url, { headers });
+        attempt.on("unexpected-response", (_request, response) => resolve(response.statusCode));
+        attempt.on("message", (data) => {
+          if (JSON.parse(data.toString()).type === "ready") {
+            attempt.terminate();
+            resolve(101);
+          }
+        });
+        attempt.on("error", () => {});
+      });
+      assert.equal(await status({ Authorization: "Bearer " + alice.token }), 101);
+      assert.equal(await status({ Cookie: "session=" + alice.token }), 403);
+      assert.equal(await status({ Authorization: "Bearer wrong", Cookie: "session=" + alice.token }), 403);
+      assert.equal(await status({ Authorization: "Basic abc" }), 401);
+    });
+
     let message;
     await t.test("a committed message triggers a live event and can be acknowledged twice", async () => {
       frames.length = 0;
@@ -472,6 +491,20 @@ test("DMs preserve legacy notifications and update live readers across API repli
       await pool.query("UPDATE users SET dm_opted_out = false WHERE id = $1", [bob.id]);
     });
 
+    await t.test("mark all read clears every chat notification without sending read receipts", async () => {
+      const body = alice.device.message(id, [alice.device, bob.device]);
+      await request(alice, path + "/messages", { method: "POST", body, status: 204 });
+      assert.ok((await request(bob, "/api/dms/unread")).unread > 0);
+      const receipts = async () => (await pool.query("SELECT count(*)::int AS count FROM dm_receipts WHERE user_id = $1", [bob.id])).rows[0].count;
+      const before = await receipts();
+      const input = { deviceId: bob.device.id };
+      const readAll = (binding, status) => request(bob, "/api/dms/read", { method: "PUT", body: input, device: bob.device, binding, status });
+      await readAll(JSON.stringify({ deviceId: alice.device.id }), 403);
+      await readAll(JSON.stringify(input), 204);
+      assert.equal((await request(bob, "/api/dms/unread")).unread, 0);
+      assert.equal(await receipts(), before);
+    });
+
     await t.test("link previews need a signed-in, approved account and an https address", async () => {
       const preview = (user, url, status) => request(user, "/api/dms/link-preview?" + new URLSearchParams({ url }), { status });
       await preview(alice, "http://example.com/", 400);
@@ -506,7 +539,9 @@ test("DMs preserve legacy notifications and update live readers across API repli
       ]);
       const peerContext = await context(bob, path);
       assert.deepEqual(peerContext.devices.filter(({ userId }) => userId === alice.id).map(({ generation }) => generation).sort(), [1, 2]);
-      assert.equal((await context(bob, path + "/messages")).messages[0].id, message.id);
+      const seen = (await context(bob, path + "/messages")).messages;
+      assert.equal(seen[0].id, message.id);
+      assert.deepEqual(seen.filter(({ kind }) => kind === "system").map(({ system }) => system), [{ type: "identity_changed", actorId: alice.id }]);
       assert.deepEqual((await context({ ...alice, device: replacement }, path + "/messages")).messages, []);
     });
   } finally {

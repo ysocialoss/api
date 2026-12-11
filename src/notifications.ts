@@ -9,7 +9,7 @@ import {
   pushSubscriptions,
   users,
 } from "./db/schema.ts";
-import { sessionToken, readViewerId, requireApprovedUser, requireUser } from "./auth/request.ts";
+import { readViewerId, requireApprovedUser, requireUser, sessionToken } from "./auth/request.ts";
 import { hash } from "./auth/secrets.ts";
 import { AuthError } from "./auth/provider.ts";
 import { env } from "./config.ts";
