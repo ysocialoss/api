@@ -277,8 +277,8 @@ test("notifications flow from actions to a private inbox and durable push delive
     assert.equal((await setStatus("invalid")).status, 400);
     assert.deepEqual(await (await setStatus("dnd")).json(), { status: "dnd" });
     assert.deepEqual(await json("/api/presence"), { status: "dnd" });
-    const shownTo = async (viewer, target) =>
-      (await (await request(`/api/presence/users?ids=${target.id}`, { user: viewer, origin: null })).json()).statuses[target.id];
+    const shownTo = async (viewer, target, scope = "") =>
+      (await (await request(`/api/presence/users?ids=${target.id}${scope && `&scope=${scope}`}`, { user: viewer, origin: null })).json()).statuses[target.id];
     assert.equal(await shownTo(stranger, owner), undefined);
     assert.equal(await shownTo(owner, owner), "offline");
     await pool.query("INSERT INTO user_follows (follower_id, following_id) VALUES ($1, $2)", [stranger.id, owner.id]);
@@ -290,18 +290,20 @@ test("notifications flow from actions to a private inbox and durable push delive
     const { rows: [chat] } = await pool.query("INSERT INTO dm_conversations (kind, name) VALUES ('group', 'seen') RETURNING id");
     for (const member of [owner, stranger])
       await pool.query("INSERT INTO dm_members (conversation_id, user_id) VALUES ($1, $2)", [chat.id, member.id]);
-    assert.equal(await shownTo(stranger, owner), "offline");
-    await pool.query("UPDATE dm_members SET left_at = now() WHERE conversation_id = $1 AND user_id = $2", [chat.id, stranger.id]);
     assert.equal(await shownTo(stranger, owner), undefined);
+    assert.equal(await shownTo(stranger, owner, "chat"), "offline");
+    await pool.query("UPDATE dm_members SET left_at = now() WHERE conversation_id = $1 AND user_id = $2", [chat.id, stranger.id]);
+    assert.equal(await shownTo(stranger, owner, "chat"), undefined);
     await pool.query("UPDATE dm_members SET left_at = NULL WHERE conversation_id = $1", [chat.id]);
+    assert.equal((await request(`/api/presence/users?ids=${owner.id}&scope=other`, { user: stranger, origin: null })).status, 400);
     assert.equal((await request("/api/presence/seen", { method: "POST", user: owner, body: { away: false } })).status, 204);
-    assert.equal(await shownTo(stranger, owner), "dnd");
+    assert.equal(await shownTo(stranger, owner, "chat"), "dnd");
     await setStatus("online");
-    assert.equal(await shownTo(stranger, owner), "online");
+    assert.equal(await shownTo(stranger, owner, "chat"), "online");
     await request("/api/presence/seen", { method: "POST", user: owner, body: { away: true } });
-    assert.equal(await shownTo(stranger, owner), "idle");
+    assert.equal(await shownTo(stranger, owner, "chat"), "idle");
     await pool.query("UPDATE users SET presence_seen_at = now() - interval '10 minutes' WHERE id = $1", [owner.id]);
-    assert.equal(await shownTo(stranger, owner), "offline");
+    assert.equal(await shownTo(stranger, owner, "chat"), "offline");
     await setStatus("dnd");
     const { recordNotification } =
       await import("../src/notification-events.ts");
