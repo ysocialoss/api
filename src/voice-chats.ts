@@ -412,8 +412,8 @@ voiceChatWebhooks.post("/livekit", express.raw({ type: () => true, limit: "64kb"
   const postId = event.room?.name;
   const conversationId = dmCallConversation(postId);
   if (conversationId) {
-    if (event.event === "participant_joined" || event.event === "participant_left" || event.event === "room_finished")
-      scheduleDmCallSync(conversationId);
+    if (event.event === "participant_joined") scheduleDmCallSync(conversationId);
+    else if (event.event === "participant_left" || event.event === "room_finished") scheduleDmCallSync(conversationId, true);
   } else if (postId && z.uuid().safeParse(postId).success) {
     if (event.event === "participant_joined" || event.event === "room_finished") scheduleSync(postId);
     else if (event.event === "participant_left") scheduleSync(postId, event.participant?.sid || undefined);

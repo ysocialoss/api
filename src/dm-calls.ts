@@ -137,20 +137,29 @@ async function writeCounts(counts: Map<string, number>) {
   });
 }
 
-async function syncCount(conversationId: string) {
+async function syncCount(conversationId: string, closeIfEmpty: boolean) {
   const participants = await liveParticipants(roomOf(conversationId));
   forgetRoomReads(roomOf(conversationId));
   await writeCounts(new Map([[conversationId, participants.length]]));
+  if (!closeIfEmpty || participants.length) return;
+  const [open] = await db.select({ id: dmCalls.id }).from(dmCalls)
+    .where(and(eq(dmCalls.conversationId, conversationId), sql`${dmCalls.endedAt} is null`));
+  if (open) await endDmCall(open.id, conversationId);
 }
 
-const pendingSyncs = new Set<string>();
+const pendingSyncs = new Map<string, boolean>();
 
-export function scheduleDmCallSync(conversationId: string) {
-  if (pendingSyncs.has(conversationId)) return;
-  pendingSyncs.add(conversationId);
+export function scheduleDmCallSync(conversationId: string, closeIfEmpty = false) {
+  const pending = pendingSyncs.get(conversationId);
+  if (pending !== undefined) {
+    if (closeIfEmpty && !pending) pendingSyncs.set(conversationId, true);
+    return;
+  }
+  pendingSyncs.set(conversationId, closeIfEmpty);
   setTimeout(() => {
+    const close = pendingSyncs.get(conversationId) ?? false;
     pendingSyncs.delete(conversationId);
-    syncCount(conversationId).catch((error) => console.error("dm call count sync failed", error));
+    syncCount(conversationId, close).catch((error) => console.error("dm call count sync failed", error));
   }, SYNC_DELAY_MS).unref();
 }
 

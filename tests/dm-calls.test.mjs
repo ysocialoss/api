@@ -168,9 +168,15 @@ test("dm calls: ringing, joining, declining and ending", async () => {
     assert.equal((await state(one, group.id)).ringing.length, 0);
     await expect(`/api/dms/conversations/${group.id}/call/decline`, { user: outsider, method: "POST" }, 404);
 
-    const open = (await pool.query("SELECT id FROM dm_calls WHERE ended_at IS NULL")).rows[0].id;
-    await pool.query("UPDATE dm_calls SET empty_since = now() - interval '1 minute' WHERE id = $1", [open]);
-    await endDmCall(open, group.id);
+    livekit.rooms.set(`dm-${group.id}`, new Set([one.id]));
+    scheduleDmCallSync(group.id, true);
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    assert.notEqual(await state(one, group.id), null);
+    livekit.rooms.set(`dm-${group.id}`, new Set());
+    scheduleDmCallSync(group.id, true);
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    assert.equal(await state(one, group.id), null);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM dm_calls WHERE ended_at IS NULL")).rows[0].n, 0);
 
     await pool.query("INSERT INTO user_blocks (blocker_id, blocked_id) VALUES ($1, $2)", [two.id, one.id]);
     await call(one, direct.id, true, 403);
