@@ -35,16 +35,16 @@ export function dmCallConversation(room: string | undefined) {
   return z.uuid().safeParse(id).success ? id : null;
 }
 
-type Person = { id: string; optedOut: boolean; kind: "direct" | "group" };
+type Person = { id: string; optedOut: boolean; muted: boolean; kind: "direct" | "group" };
 
 async function acceptedPeople(database: Executor, conversationId: string): Promise<Person[]> {
-  const rows = await database.execute<{ id: string; opted_out: boolean; kind: "direct" | "group" }>(sql`
-    select m.user_id as id, u.dm_opted_out as opted_out, c.kind
+  const rows = await database.execute<{ id: string; opted_out: boolean; muted: boolean; kind: "direct" | "group" }>(sql`
+    select m.user_id as id, u.dm_opted_out as opted_out, (m.muted_at is not null) as muted, c.kind
     from dm_conversations c
     join dm_members m on m.conversation_id = c.id and m.left_at is null and m.status = 'accepted'
     join users u on u.id = m.user_id and u.approved_at is not null and u.banned_at is null
     where c.id = ${conversationId}::uuid and (c.kind = 'group' or c.invite_status = 'accepted')`);
-  return rows.rows.map((row) => ({ id: row.id, optedOut: row.opted_out, kind: row.kind }));
+  return rows.rows.map((row) => ({ id: row.id, optedOut: row.opted_out, muted: row.muted, kind: row.kind }));
 }
 
 async function publishToMembers(database: Parameters<typeof publishDmChange>[0], conversationId: string, people?: Person[]) {
@@ -212,10 +212,11 @@ router.post("/conversations/:id/call", async (req, res) => {
       if (self.optedOut) throw new AuthError(403, "dm_opted_out");
       const callable = reachable.filter((person) => !person.optedOut);
       if (!callable.length) throw new AuthError(direct ? 403 : 409, direct ? "dm_recipient_opted_out" : "dm_call_nobody");
+      const ringable = callable.filter((person) => !person.muted);
       [live] = await tx.insert(dmCalls).values({ conversationId: id, startedBy: user.id }).returning();
       const until = new Date(Date.now() + RING_MS);
-      await tx.insert(dmCallRings).values(callable.map((person) => ({ callId: live.id, userId: person.id, ringsUntil: until })));
-      for (const person of callable)
+      if (ringable.length) await tx.insert(dmCallRings).values(ringable.map((person) => ({ callId: live.id, userId: person.id, ringsUntil: until })));
+      for (const person of ringable)
         await recordNotification(tx, { recipientId: person.id, actorId: user.id, kind: "dm_call", conversationId: id, subject: live.id });
     }
     await tx.delete(dmCallRings).where(and(eq(dmCallRings.callId, live.id), eq(dmCallRings.userId, user.id)));

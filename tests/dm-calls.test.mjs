@@ -178,6 +178,19 @@ test("dm calls: ringing, joining, declining and ending", async () => {
     assert.equal(await state(one, group.id), null);
     assert.equal((await pool.query("SELECT count(*)::int AS n FROM dm_calls WHERE ended_at IS NULL")).rows[0].n, 0);
 
+    await expect(`/api/dms/conversations/${group.id}/mute`, { user: three, method: "PUT", body: { muted: true } }, 204);
+    await expect(`/api/dms/conversations/${group.id}/mute`, { user: outsider, method: "PUT", body: { muted: true } }, 404);
+    assert.deepEqual((await expect("/api/dms/muted", { user: three })).ids, [group.id]);
+    assert.equal((await expect("/api/dms/muted", { user: one })).ids.length, 0);
+    await call(one, group.id);
+    assert.deepEqual((await state(one, group.id)).ringing.map(({ user }) => user.id), [two.id]);
+    assert.equal((await state(three, group.id)).myRingMs, null);
+    assert.equal(await callNotifications(three), 0);
+    await expect(`/api/dms/conversations/${group.id}/mute`, { user: three, method: "PUT", body: { muted: false } }, 204);
+    assert.equal((await expect("/api/dms/muted", { user: three })).ids.length, 0);
+    const openAgain = (await pool.query("SELECT id FROM dm_calls WHERE ended_at IS NULL")).rows[0].id;
+    await endDmCall(openAgain, group.id);
+
     await pool.query("INSERT INTO user_blocks (blocker_id, blocked_id) VALUES ($1, $2)", [two.id, one.id]);
     await call(one, direct.id, true, 403);
     await pool.query("DELETE FROM user_blocks");

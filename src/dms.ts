@@ -397,6 +397,7 @@ router.get("/conversations", async (req, res) => {
   const rows = await db.select({
     id: dmConversations.id, kind: dmConversations.kind, name: dmConversations.name,
     lastMessageAt: dmConversations.lastMessageAt, role: self.role,
+    muted: sql<boolean>`${self.mutedAt} is not null`,
     invitedBy: sql<string | null>`case when ${direct} then ${dmConversations.invitedBy} else ${self.invitedBy} end`,
     inviteStatus: sql<"pending" | "accepted" | "declined">`case when ${direct} then ${dmConversations.inviteStatus}::text else ${self.status}::text end`,
     unread: sql<number>`coalesce(${unreadByConversation.count}, 0)`,
@@ -431,6 +432,26 @@ router.get("/conversations", async (req, res) => {
     return [{ ...row, peer: peer ?? null, members }];
   });
   res.json({ conversations });
+});
+
+router.get("/muted", async (req, res) => {
+  const viewer = await requireApprovedUser(req);
+  const rows = await db.select({ id: dmMembers.conversationId }).from(dmMembers)
+    .where(and(eq(dmMembers.userId, viewer.id), isNull(dmMembers.leftAt), isNotNull(dmMembers.mutedAt)));
+  res.json({ ids: rows.map(({ id }) => id) });
+});
+
+router.put("/conversations/:id/mute", async (req, res) => {
+  const viewer = await requireUser(req);
+  const id = parseInput(identifier, req.params.id);
+  const { muted } = parseInput(z.strictObject({ muted: z.boolean() }), req.body);
+  await readConversation(viewer.id, id);
+  await db.transaction(async (tx) => {
+    await tx.update(dmMembers).set({ mutedAt: muted ? new Date() : null })
+      .where(and(eq(dmMembers.conversationId, id), eq(dmMembers.userId, viewer.id), isNull(dmMembers.leftAt)));
+    await publishDmChange(tx, viewer.id, { type: "conversation", id, roster: true });
+  });
+  res.sendStatus(204);
 });
 
 router.get("/unread", async (req, res) => {

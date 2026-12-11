@@ -722,6 +722,13 @@
       "when": 1795975100000,
       "tag": "0107_presence_seen",
       "breakpoints": true
+    },
+    {
+      "idx": 108,
+      "version": "7",
+      "when": 1795975200000,
+      "tag": "0108_dm_member_mute",
+      "breakpoints": true
     }
   ]
 }

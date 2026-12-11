@@ -205,6 +205,7 @@ export const dmMembers = pgTable("dm_members", {
   joinedSequence: bigint("joined_sequence", { mode: "bigint" }).notNull().default(0n),
   hiddenAt: timestamp("hidden_at", { withTimezone: true }),
   leftAt: timestamp("left_at", { withTimezone: true }),
+  mutedAt: timestamp("muted_at", { withTimezone: true }),
 }, (table) => [
   primaryKey({ name: "dm_members_pk", columns: [table.conversationId, table.userId] }),
   index("dm_members_user_idx").on(table.userId).where(sql`${table.leftAt} is null`),

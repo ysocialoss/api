@@ -1,6 +1,7 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db } from "./db/index.ts";
 import {
+  dmMembers,
   notifications,
   pushDeliveries,
   pushSubscriptions,
@@ -32,6 +33,11 @@ export async function recordNotification(tx: Transaction, event: Event, { push =
     .onConflictDoNothing()
     .returning({ id: notifications.id });
   if (!saved || !push || muted || recipient.status === "dnd" || !env.PUSH) return;
+  if (event.conversationId) {
+    const [member] = await tx.select({ mutedAt: dmMembers.mutedAt }).from(dmMembers)
+      .where(and(eq(dmMembers.conversationId, event.conversationId), eq(dmMembers.userId, event.recipientId)));
+    if (member?.mutedAt) return;
+  }
   const subscriptions = await tx
     .select({ id: pushSubscriptions.id })
     .from(pushSubscriptions)
