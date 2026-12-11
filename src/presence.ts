@@ -34,9 +34,6 @@ router.get("/users", async (req, res) => {
   const viewer = await requireApprovedUser(req);
   const ids = z.array(z.uuid()).max(MAX_LOOKUPS).safeParse(String(req.query.ids ?? "").split(",").filter(Boolean));
   if (!ids.success) throw new AuthError(400, "invalid_presence");
-  const scope = z.enum(["chat"]).optional().safeParse(req.query.scope);
-  if (!scope.success) throw new AuthError(400, "invalid_presence");
-  const inChat = scope.data === "chat";
   if (!ids.data.length) return void res.json({ statuses: {} });
   const rows = await db.execute<{ id: string; status: string }>(sql`
     select u.id, case
@@ -56,14 +53,6 @@ router.get("/users", async (req, res) => {
           exists (select 1 from user_follows f where f.follower_id = ${viewer.id}::uuid and f.following_id = u.id)
           and exists (select 1 from user_follows f where f.follower_id = u.id and f.following_id = ${viewer.id}::uuid)
         )
-        or (${inChat} and exists (
-          select 1 from dm_members a
-          join dm_members b on b.conversation_id = a.conversation_id
-          join dm_conversations c on c.id = a.conversation_id
-          where a.user_id = ${viewer.id}::uuid and b.user_id = u.id
-            and a.left_at is null and b.left_at is null and a.status = 'accepted' and b.status = 'accepted'
-            and (c.kind = 'group' or c.invite_status = 'accepted')
-        ))
       )`);
   res.json({ statuses: Object.fromEntries(rows.rows.map((row) => [row.id, row.status])) });
 });
