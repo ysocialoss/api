@@ -347,6 +347,63 @@ router.post("/devices/:targetId/envelopes", async (req, res) => {
   res.json({ stored });
 });
 
+async function readHistoryTarget(viewerId: string, id: string, targetId: string) {
+  const conversation = await readConversation(viewerId, id);
+  if (conversation.kind !== "group" || conversation.self.status !== "accepted") throw new AuthError(403, "dm_group_forbidden");
+  const target = await db.query.dmDevices.findFirst({ where: and(eq(dmDevices.id, targetId), currentDevices) });
+  requireActive(target);
+  const owner = conversation.members.find((row) => row.userId === target.userId);
+  if (!owner || owner.status !== "accepted" || owner.userId === viewerId) throw new AuthError(404, "dm_device_not_found");
+  return { conversation, target };
+}
+
+router.get("/conversations/:id/devices/:targetId/backfill", async (req, res) => {
+  const viewer = await requireApprovedUser(req);
+  const id = parseInput(identifier, req.params.id);
+  const targetId = parseInput(identifier, req.params.targetId);
+  const { device: actorId, after } = parseInput(backfillQuery, req.query);
+  const actor = await requireDeviceAccess(req, viewer.id, actorId);
+  const { conversation, target } = await readHistoryTarget(viewer.id, id, targetId);
+  const rows = await db.select({
+    id: dmMessages.id, conversationId: dmMessages.conversationId, senderId: dmMessages.senderId,
+    senderDeviceId: dmMessages.senderDeviceId, version: dmMessages.version, sequence: dmMessages.sequence,
+    envelope: sql<string>`(${dmMessages.envelopes} ->> ${actor.id}::text)`,
+  }).from(dmMessages).where(and(
+    eq(dmMessages.conversationId, conversation.id), eq(dmMessages.kind, "user"), isNull(dmMessages.deletedAt),
+    gt(dmMessages.sequence, conversation.self.joinedSequence),
+    sql`jsonb_exists(${dmMessages.envelopes}, ${actor.id})`,
+    sql`not jsonb_exists(${dmMessages.envelopes}, ${target.id})`,
+    after !== undefined ? gt(dmMessages.sequence, after) : undefined,
+  )).orderBy(asc(dmMessages.sequence)).limit(backfillLimit + 1);
+  const page = rows.slice(0, backfillLimit);
+  res.json({ messages: page.map((row) => ({ ...row, sequence: String(row.sequence) })), more: rows.length > backfillLimit });
+});
+
+router.post("/conversations/:id/devices/:targetId/envelopes", async (req, res) => {
+  const viewer = await requireUser(req);
+  const id = parseInput(identifier, req.params.id);
+  const targetId = parseInput(identifier, req.params.targetId);
+  const { deviceId, items } = parseInput(envelopeBatch, req.body);
+  await requireDeviceAccess(req, viewer.id, deviceId, envelopeBinding(items));
+  let stored = 0;
+  await db.transaction(async (tx) => {
+    await lockAccounts(tx, [viewer.id]);
+    const actor = await readDevice(viewer.id, deviceId, tx);
+    requireActive(actor);
+    const { conversation, target } = await readHistoryTarget(viewer.id, id, targetId);
+    for (const { messageId, envelope } of items) {
+      const result = await tx.execute(sql`
+        update dm_messages m set envelopes = m.envelopes || jsonb_build_object(${target.id}::text, ${envelope}::text)
+        where m.id = ${messageId} and m.conversation_id = ${conversation.id} and m.kind = 'user' and m.deleted_at is null
+          and jsonb_exists(m.envelopes, ${actor.id}) and not jsonb_exists(m.envelopes, ${target.id})
+          and m.sequence > ${conversation.self.joinedSequence}
+        returning m.id`);
+      stored += result.rows.length;
+    }
+  });
+  res.json({ stored });
+});
+
 router.post("/devices/:id/:action", async (req, res) => {
   const viewer = await requireUser(req);
   const targetId = parseInput(identifier, req.params.id);
@@ -667,7 +724,7 @@ router.post("/conversations/:id/invite", async (req, res) => {
         throw new AuthError(409, "dm_invite_already_answered");
       }
       if (response === "declined") return leaveGroup(tx, current, viewer.id, deviceId);
-      await tx.update(dmMembers).set({ status: "accepted" })
+      await tx.update(dmMembers).set({ status: "accepted", joinedSequence: 0n })
         .where(and(eq(dmMembers.conversationId, id), eq(dmMembers.userId, viewer.id)));
       await publishRoster(tx, id, current.ids);
     });

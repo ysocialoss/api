@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -178,6 +178,27 @@ test("group DMs manage roles, rosters, history and read receipts", async (t) => 
       assert.deepEqual(seen.map(({ kind, system }) => [kind, system?.type]), [["system", "added"]]);
       await send(owner, id, [owner, bob, dave]);
       assert.equal((await messages(dave, id)).length, 2);
+    });
+
+    await t.test("a member who accepts gets the earlier history once another member's device shares it", async () => {
+      const { envelopeBinding } = await import("../src/dm-protocol.ts");
+      const backfill = `${path}/devices/${dave.device.id}/backfill?device=${bob.device.id}`;
+      await request(bob, backfill, { binding: "", status: 404 });
+      await respond(dave, "accepted");
+      const before = (await messages(dave, id)).filter(({ kind }) => kind === "user").length;
+      const page = await request(bob, backfill, { binding: "" });
+      assert.ok(page.messages.length > 0);
+      const items = page.messages.map(({ id: messageId }) => ({ messageId, envelope: randomBytes(256).toString("base64") }));
+      const upload = (user, target, batch = items) => request(user, `${path}/devices/${target.device.id}/envelopes`, {
+        method: "POST", binding: envelopeBinding(batch), body: { deviceId: user.device.id, items: batch }, status: 200,
+      });
+      assert.equal((await upload(bob, dave)).stored, items.length);
+      assert.equal((await upload(bob, dave)).stored, 0);
+      assert.equal((await messages(dave, id)).filter(({ kind }) => kind === "user").length, before + items.length);
+      assert.equal((await request(bob, backfill, { binding: "" })).messages.length, 0);
+      await request(bob, `${path}/devices/${owner.device.id}/backfill?device=${bob.device.id}`, { binding: "", status: 200 });
+      await request(owner, `${path}/devices/${owner.device.id}/backfill?device=${owner.device.id}`, { binding: "", status: 404 });
+      await request(carol, `${path}/devices/${dave.device.id}/backfill?device=${carol.device.id}`, { binding: "", status: 404 });
     });
 
     await t.test("groups are capped at ten members", async () => {
