@@ -16,6 +16,7 @@ import {
   messageInput, messageProof, newDevice, parseInput, pendingLifetime, validDeviceAccess, validDeviceKeys, validSignature,
 } from "./dm-protocol.ts";
 import { userSelection } from "./user-data.ts";
+import { clearUnreachableUnread } from "./dm-unread.ts";
 import { recordNotification } from "./notification-events.ts";
 import { attachmentLimit, groupLimit, requestLimit, validReaction } from "./dm-protocol.ts";
 import { previewIconForPost, previewImageForPost, previewsForPost } from "./link-previews.ts";
@@ -502,6 +503,10 @@ router.get("/conversations/:id/unread-messages", async (req, res) => {
   const viewer = await requireApprovedUser(req);
   const id = parseInput(identifier, req.params.id);
   await readConversation(viewer.id, id);
+  await db.transaction(async (tx) => {
+    if (await clearUnreachableUnread(tx, viewer.id, id))
+      await publishDmChange(tx, viewer.id, { type: "conversation", id, roster: false, read: true });
+  });
   const rows = await db.select({ subject: notifications.subject }).from(notifications).where(and(
     eq(notifications.recipientId, viewer.id), eq(notifications.conversationId, id), unreadMessageNotification,
   ));
@@ -1047,7 +1052,8 @@ router.put("/conversations/:id/read", async (req, res) => {
       inArray(notifications.kind, ["dm_message", "dm_invite"]), isNull(notifications.readAt),
       or(inArray(notifications.subject, delivered.map((message) => message.id)), inArray(notifications.subject, systemIds)),
     )).returning({ id: notifications.id });
-    if (updated.length) await publishDmChange(tx, viewer.id, { type: "conversation", id: conversation.id, roster: false, read: true });
+    const unreachable = await clearUnreachableUnread(tx, viewer.id, conversation.id);
+    if (updated.length || unreachable) await publishDmChange(tx, viewer.id, { type: "conversation", id: conversation.id, roster: false, read: true });
     const others = delivered.filter(({ senderId }) => senderId !== viewer.id);
     const receipts = others.length ? await tx.insert(dmReceipts)
       .values(others.map((message) => ({ messageId: message.id, userId: viewer.id, readAt: now })))
