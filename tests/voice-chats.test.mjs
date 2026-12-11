@@ -222,9 +222,23 @@ test("voice chat posts: audiences, tokens, host controls and webhooks", async ()
     // --- deafen, host mute and vote kick --------------------------------------
     const updates = () => livekit.calls.filter((call) => call.method === "UpdateParticipant");
     await expect(`/api/voice-chats/${publicChat.id}/deafen`, { user: friend, method: "POST", body: { deafened: true } }, 409);
+    await expect(`/api/voice-chats/${publicChat.id}/watching`, { user: friend, method: "POST", body: { watching: [host.id] } }, 409);
     livekit.rooms.set(publicChat.id, new Set([host.id, friend.id, stranger.id, invitee.id]));
     await expect(`/api/voice-chats/${publicChat.id}/deafen`, { user: friend, method: "POST", body: { deafened: true } }, 204);
     assert.deepEqual(updates().at(-1).input.attributes, { deafened: "1" });
+
+    const watch = (user, watching, status = 204) =>
+      expect(`/api/voice-chats/${publicChat.id}/watching`, { user, method: "POST", body: { watching } }, status);
+    await watch(friend, "everyone", 400);
+    await watch(friend, ["not-a-uuid"], 400);
+    await watch(friend, Array.from({ length: 26 }, () => randomUUID()), 400);
+    await expect(`/api/voice-chats/${publicChat.id}/watching`, { user: friend, method: "POST", body: { watching: [], extra: 1 } }, 400);
+    await watch(friend, [host.id, host.id, friend.id, randomUUID(), stranger.id]);
+    assert.equal(updates().at(-1).input.identity, friend.id);
+    assert.deepEqual(updates().at(-1).input.attributes, { watching: `${host.id},${stranger.id}` });
+    await watch(friend, []);
+    assert.deepEqual(updates().at(-1).input.attributes, { watching: "" });
+    await expect(`/api/voice-chats/${publicChat.id}/watching`, { method: "POST", body: { watching: [] } }, 401);
 
     await expect(`/api/voice-chats/${publicChat.id}/mute/${stranger.id}`, { user: friend, method: "POST", body: { muted: true } }, 403);
     await expect(`/api/voice-chats/${publicChat.id}/mute/${stranger.id}`, { user: host, method: "POST", body: { muted: true } }, 204);

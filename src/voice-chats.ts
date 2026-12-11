@@ -69,6 +69,14 @@ function grants(canSpeak: boolean) {
   };
 }
 
+export const MAX_WATCHED_STREAMS = 25;
+export const watchingSchema = z.strictObject({ watching: z.array(z.uuid()).max(MAX_WATCHED_STREAMS) });
+
+export function watchingAttribute(ids: string[], participants: { identity: string }[], self: string) {
+  const present = new Set(participants.map((participant) => participant.identity));
+  return [...new Set(ids)].filter((id) => id !== self && present.has(id)).join(",");
+}
+
 export async function mintRoomToken(room: string, userId: string, canSpeak: boolean) {
   const [profile] = await db.select(userSelection).from(users).where(eq(users.id, userId));
   const token = new AccessToken(env.LIVEKIT_API_KEY, env.LIVEKIT_API_SECRET, {
@@ -333,6 +341,21 @@ router.post("/:postId/deafen", async (req, res) => {
   if (!inRoom(await liveParticipants(chat.postId), user.id)) throw new AuthError(409, "not_in_voice_chat");
   await rooms().updateParticipant(chat.postId, user.id, {
     attributes: { deafened: input.data.deafened ? "1" : "" },
+  });
+  res.sendStatus(204);
+});
+
+router.post("/:postId/watching", async (req, res) => {
+  const user = await requireUser(req);
+  await limitUser("voice_state", user.id);
+  const input = watchingSchema.safeParse(req.body);
+  if (!input.success) throw new AuthError(400, "invalid_voice_chat_state");
+  const chat = await readChat(req.params.postId, user.id);
+  if (chat.endedAt) throw new AuthError(410, "voice_chat_ended");
+  const participants = await liveParticipants(chat.postId);
+  if (!inRoom(participants, user.id)) throw new AuthError(409, "not_in_voice_chat");
+  await rooms().updateParticipant(chat.postId, user.id, {
+    attributes: { watching: watchingAttribute(input.data.watching, participants, user.id) },
   });
   res.sendStatus(204);
 });

@@ -21,6 +21,8 @@ import {
   mintRoomToken,
   rooms,
   voiceChatsEnabled,
+  watchingAttribute,
+  watchingSchema,
 } from "./voice-chats.ts";
 import { DM_CALL_SWEEP_LOCK, withSweepLock } from "./sweep-lock.ts";
 
@@ -281,6 +283,22 @@ router.post("/conversations/:id/call/deafen", async (req, res) => {
   const inside = (await liveParticipants(roomOf(id))).some((participant) => participant.identity === user.id);
   if (!inside) throw new AuthError(409, "not_in_voice_chat");
   await rooms().updateParticipant(roomOf(id), user.id, { attributes: { deafened: input.data.deafened ? "1" : "" } });
+  res.sendStatus(204);
+});
+
+router.post("/conversations/:id/call/watching", async (req, res) => {
+  const user = await requireUser(req);
+  await limitUser("voice_state", user.id);
+  const id = conversationId(req.params.id);
+  const input = watchingSchema.safeParse(req.body);
+  if (!input.success) throw new AuthError(400, "invalid_voice_chat_state");
+  const people = await acceptedPeople(db, id);
+  if (!people.some((person) => person.id === user.id)) throw new AuthError(404, "dm_conversation_not_found");
+  const participants = await liveParticipants(roomOf(id));
+  if (!participants.some((participant) => participant.identity === user.id)) throw new AuthError(409, "not_in_voice_chat");
+  await rooms().updateParticipant(roomOf(id), user.id, {
+    attributes: { watching: watchingAttribute(input.data.watching, participants, user.id) },
+  });
   res.sendStatus(204);
 });
 
