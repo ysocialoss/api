@@ -279,7 +279,21 @@ test("notifications flow from actions to a private inbox and durable push delive
     assert.deepEqual(await json("/api/presence"), { status: "dnd" });
     const shownTo = async (viewer, target) =>
       (await (await request(`/api/presence/users?ids=${target.id}`, { user: viewer, origin: null })).json()).statuses[target.id];
+    assert.equal(await shownTo(stranger, owner), undefined);
+    assert.equal(await shownTo(owner, owner), "offline");
+    await pool.query("INSERT INTO user_follows (follower_id, following_id) VALUES ($1, $2)", [stranger.id, owner.id]);
+    assert.equal(await shownTo(stranger, owner), undefined);
+    await pool.query("INSERT INTO user_follows (follower_id, following_id) VALUES ($1, $2)", [owner.id, stranger.id]);
     assert.equal(await shownTo(stranger, owner), "offline");
+    await pool.query("DELETE FROM user_follows WHERE follower_id IN ($1, $2)", [owner.id, stranger.id]);
+    assert.equal(await shownTo(stranger, owner), undefined);
+    const { rows: [chat] } = await pool.query("INSERT INTO dm_conversations (kind, name) VALUES ('group', 'seen') RETURNING id");
+    for (const member of [owner, stranger])
+      await pool.query("INSERT INTO dm_members (conversation_id, user_id) VALUES ($1, $2)", [chat.id, member.id]);
+    assert.equal(await shownTo(stranger, owner), "offline");
+    await pool.query("UPDATE dm_members SET left_at = now() WHERE conversation_id = $1 AND user_id = $2", [chat.id, stranger.id]);
+    assert.equal(await shownTo(stranger, owner), undefined);
+    await pool.query("UPDATE dm_members SET left_at = NULL WHERE conversation_id = $1", [chat.id]);
     assert.equal((await request("/api/presence/seen", { method: "POST", user: owner, body: { away: false } })).status, 204);
     assert.equal(await shownTo(stranger, owner), "dnd");
     await setStatus("online");

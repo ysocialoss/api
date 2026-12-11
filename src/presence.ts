@@ -46,7 +46,22 @@ router.get("/users", async (req, res) => {
       when u.presence_away then 'idle'
       else 'online' end as status
     from users u
-    where u.id in (${sql.join(ids.data.map((id) => sql`${id}::uuid`), sql`, `)}) and u.approved_at is not null and u.banned_at is null`);
+    where u.id in (${sql.join(ids.data.map((id) => sql`${id}::uuid`), sql`, `)}) and u.approved_at is not null and u.banned_at is null
+      and (
+        u.id = ${viewer.id}::uuid
+        or (
+          exists (select 1 from user_follows f where f.follower_id = ${viewer.id}::uuid and f.following_id = u.id)
+          and exists (select 1 from user_follows f where f.follower_id = u.id and f.following_id = ${viewer.id}::uuid)
+        )
+        or exists (
+          select 1 from dm_members a
+          join dm_members b on b.conversation_id = a.conversation_id
+          join dm_conversations c on c.id = a.conversation_id
+          where a.user_id = ${viewer.id}::uuid and b.user_id = u.id
+            and a.left_at is null and b.left_at is null and a.status = 'accepted' and b.status = 'accepted'
+            and (c.kind = 'group' or c.invite_status = 'accepted')
+        )
+      )`);
   res.json({ statuses: Object.fromEntries(rows.rows.map((row) => [row.id, row.status])) });
 });
 
