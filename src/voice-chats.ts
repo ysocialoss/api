@@ -59,12 +59,12 @@ export async function closeVoiceChatRoom(postId: string) {
   }
 }
 
-// Voice only: no camera, screen share or data messages. Host-muted people can only listen.
+// Voice and screen sharing: no camera or data messages. Host-muted people can only listen.
 function grants(canSpeak: boolean) {
   return {
     canSubscribe: true,
     canPublish: canSpeak,
-    canPublishSources: canSpeak ? [TrackSource.MICROPHONE] : [],
+    canPublishSources: canSpeak ? [TrackSource.MICROPHONE, TrackSource.SCREEN_SHARE, TrackSource.SCREEN_SHARE_AUDIO] : [],
     canPublishData: false,
   };
 }

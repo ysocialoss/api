@@ -174,7 +174,7 @@ test("voice chat posts: audiences, tokens, host controls and webhooks", async ()
     assert.equal(claims.sub, friend.id);
     assert.equal(claims.video.room, friendsChat.id);
     assert.equal(claims.video.canPublishData, false);
-    assert.deepEqual(claims.video.canPublishSources, ["microphone"]);
+    assert.deepEqual(claims.video.canPublishSources, ["microphone", "screen_share", "screen_share_audio"]);
     const { rows: [joinMark] } = await pool.query("SELECT last_join_at FROM voice_chats WHERE post_id = $1", [friendsChat.id]);
     assert.ok(joinMark.last_join_at);
 
@@ -234,6 +234,7 @@ test("voice chat posts: audiences, tokens, host controls and webhooks", async ()
     let muted = await expect(`/api/voice-chats/${publicChat.id}/token`, { user: stranger, method: "POST" });
     let mutedClaims = JSON.parse(Buffer.from(muted.token.split(".")[1], "base64url").toString());
     assert.equal(mutedClaims.video.canPublish, false);
+    assert.deepEqual(mutedClaims.video.canPublishSources ?? [], []);
     assert.equal(mutedClaims.attributes.hostMuted, "1");
     await expect(`/api/voice-chats/${publicChat.id}/mute/${stranger.id}`, { user: host, method: "POST", body: { muted: false } }, 204);
     muted = await expect(`/api/voice-chats/${publicChat.id}/token`, { user: stranger, method: "POST" });
