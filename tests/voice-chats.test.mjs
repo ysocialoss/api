@@ -260,6 +260,14 @@ test("voice chat posts: audiences, tokens, host controls and webhooks", async ()
     livekit.rooms.set(publicChat.id, new Set([friend.id, invitee.id]));
     await expect(`/api/voice-chats/${publicChat.id}/kick-vote/${invitee.id}`, { user: friend, method: "POST", body: { vote: true } }, 409);
 
+    const target = await account("vc_target");
+    livekit.rooms.set(publicChat.id, new Set([host.id, friend.id, invitee.id, target.id, randomUUID()]));
+    const tallies = await Promise.all([host, friend, invitee].map((user) =>
+      expect(`/api/voice-chats/${publicChat.id}/kick-vote/${target.id}`, { user, method: "POST", body: { vote: true } })));
+    assert.deepEqual(tallies.map((entry) => entry.votes).sort(), [1, 2, 3]);
+    assert.equal(tallies.filter((entry) => entry.kicked).length, 1);
+    assert.equal(livekit.rooms.get(publicChat.id).has(target.id), false);
+
     const { endChat, JOIN_GRACE_MS } = await import("../src/voice-chats.ts");
     const idleChat = await startChat(invitee, "idle", { audience: "public" });
     await pool.query("UPDATE voice_chats SET participant_count = 0, empty_since = now() - interval '1 minute' WHERE post_id = $1", [idleChat.id]);
@@ -271,6 +279,7 @@ test("voice chat posts: audiences, tokens, host controls and webhooks", async ()
     await pool.query("UPDATE voice_chats SET participant_count = 0 WHERE post_id = $1", [idleChat.id]);
     assert.equal(await endChat(idleChat.id, { idleFor: 30_000 }), true);
     await expect(`/api/voice-chats/${idleChat.id}/token`, { user: friend, method: "POST" }, 410);
+    livekit.rooms.set(publicChat.id, new Set([friend.id, invitee.id]));
 
     const { AccessToken } = await import("livekit-server-sdk");
     async function webhook(event) {

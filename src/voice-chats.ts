@@ -382,6 +382,7 @@ router.post("/:postId/kick-vote/:userId", async (req, res) => {
   if (present.length < needed) throw new AuthError(409, "vote_kick_unavailable");
 
   const voters = await db.transaction(async (tx) => {
+    await tx.execute(sql`select 1 from voice_chats where post_id = ${chat.postId}::uuid for update`);
     const key = and(eq(voiceChatKickVotes.postId, chat.postId), eq(voiceChatKickVotes.targetId, target.data));
     if (input.data.vote)
       await tx.insert(voiceChatKickVotes)
