@@ -175,6 +175,8 @@ test("voice chat posts: audiences, tokens, host controls and webhooks", async ()
     assert.equal(claims.video.room, friendsChat.id);
     assert.equal(claims.video.canPublishData, false);
     assert.deepEqual(claims.video.canPublishSources, ["microphone"]);
+    const { rows: [joinMark] } = await pool.query("SELECT last_join_at FROM voice_chats WHERE post_id = $1", [friendsChat.id]);
+    assert.ok(joinMark.last_join_at);
 
     // The room fills up at VOICE_CHAT_MAX_PARTICIPANTS; people already inside can rejoin.
     livekit.rooms.set(friendsChat.id, new Set([host.id, friend.id, randomUUID()]));
@@ -257,6 +259,18 @@ test("voice chat posts: audiences, tokens, host controls and webhooks", async ()
     // With only one other person left, a vote kick is not possible.
     livekit.rooms.set(publicChat.id, new Set([friend.id, invitee.id]));
     await expect(`/api/voice-chats/${publicChat.id}/kick-vote/${invitee.id}`, { user: friend, method: "POST", body: { vote: true } }, 409);
+
+    const { endChat, JOIN_GRACE_MS } = await import("../src/voice-chats.ts");
+    const idleChat = await startChat(invitee, "idle", { audience: "public" });
+    await pool.query("UPDATE voice_chats SET participant_count = 0, empty_since = now() - interval '1 minute' WHERE post_id = $1", [idleChat.id]);
+    await expect(`/api/voice-chats/${idleChat.id}/token`, { user: friend, method: "POST" });
+    assert.equal(await endChat(idleChat.id, { idleFor: 30_000 }), false);
+    await pool.query("UPDATE voice_chats SET last_join_at = now() - $2 * interval '1 millisecond' WHERE post_id = $1", [idleChat.id, JOIN_GRACE_MS + 1000]);
+    await pool.query("UPDATE voice_chats SET participant_count = 1 WHERE post_id = $1", [idleChat.id]);
+    assert.equal(await endChat(idleChat.id, { idleFor: 30_000 }), false);
+    await pool.query("UPDATE voice_chats SET participant_count = 0 WHERE post_id = $1", [idleChat.id]);
+    assert.equal(await endChat(idleChat.id, { idleFor: 30_000 }), true);
+    await expect(`/api/voice-chats/${idleChat.id}/token`, { user: friend, method: "POST" }, 410);
 
     const { AccessToken } = await import("livekit-server-sdk");
     async function webhook(event) {

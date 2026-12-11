@@ -1,5 +1,5 @@
 import express, { Router } from "express";
-import { and, eq, inArray, isNotNull, isNull, lt, notInArray, or, sql } from "drizzle-orm";
+import { type AnyColumn, and, eq, inArray, isNotNull, isNull, lt, notInArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   AccessToken,
@@ -20,6 +20,7 @@ import { dmCallConversation, scheduleDmCallSync } from "./dm-calls.ts";
 import { VOICE_CHAT_SWEEP_LOCK, withSweepLock } from "./sweep-lock.ts";
 
 const TOKEN_TTL_SECONDS = 10 * 60;
+export const JOIN_GRACE_MS = 20_000;
 // A chat nobody has been in for this long is over.
 const EMPTY_GRACE_MS = 30_000;
 const SWEEP_INTERVAL_MS = 10_000;
@@ -106,6 +107,17 @@ export async function liveParticipants(postId: string) {
   }
 }
 
+type IdleColumns = { participantCount: AnyColumn; emptySince: AnyColumn; lastJoinAt: AnyColumn };
+export function idleSql(table: IdleColumns, idleFor: number) {
+  const emptyBefore = new Date(Date.now() - idleFor);
+  const joinedBefore = new Date(Date.now() - JOIN_GRACE_MS);
+  return and(
+    eq(table.participantCount, 0),
+    idleFor > 0 ? lt(table.emptySince, emptyBefore) : undefined,
+    or(isNull(table.lastJoinAt), lt(table.lastJoinAt, joinedBefore)),
+  );
+}
+
 type Chat = typeof voiceChats.$inferSelect;
 /** The voice chat on a post the viewer may see, or a 404. */
 async function readChat(postId: string, viewerId: string | null): Promise<Chat> {
@@ -147,11 +159,15 @@ export async function probeVoiceServer(): Promise<Probe> {
   return probe;
 }
 
-export async function endChat(postId: string) {
+export async function endChat(postId: string, options: { idleFor?: number } = {}) {
   const ended = await db.transaction(async (tx) => {
     const rows = await tx.update(voiceChats)
       .set({ endedAt: new Date(), participantCount: 0 })
-      .where(and(eq(voiceChats.postId, postId), isNull(voiceChats.endedAt)))
+      .where(and(
+        eq(voiceChats.postId, postId),
+        isNull(voiceChats.endedAt),
+        options.idleFor === undefined ? undefined : idleSql(voiceChats, options.idleFor),
+      ))
       .returning({ postId: voiceChats.postId });
     await tx.delete(voiceChatKickVotes).where(eq(voiceChatKickVotes.postId, postId));
     if (rows.length) await publishLiveChange(tx, [postId]);
@@ -267,6 +283,11 @@ router.post("/:postId/token", async (req, res) => {
   const inside = participants.some((participant) => participant.identity === user.id);
   if (!inside && participants.length >= env.VOICE_CHAT_MAX_PARTICIPANTS)
     throw new AuthError(409, "voice_chat_full");
+  const joining = await db.update(voiceChats)
+    .set({ lastJoinAt: new Date() })
+    .where(and(eq(voiceChats.postId, chat.postId), isNull(voiceChats.endedAt)))
+    .returning({ postId: voiceChats.postId });
+  if (!joining.length) throw new AuthError(410, "voice_chat_ended");
   res.json(await mintRoomToken(chat.postId, user.id, !chat.mutedIds.includes(user.id)));
 });
 
@@ -476,6 +497,6 @@ async function sweepVoiceChats() {
     const participants = await liveParticipants(postId).catch(() => null);
     if (participants === null) continue;
     if (participants.length) await writeCounts(new Map([[postId, participants.length]]));
-    else await endChat(postId);
+    else await endChat(postId, { idleFor: EMPTY_GRACE_MS });
   }
 }

@@ -176,6 +176,10 @@ test("dm calls: ringing, joining, declining and ending", async () => {
     livekit.rooms.set(`dm-${group.id}`, new Set());
     scheduleDmCallSync(group.id, true);
     await new Promise((resolve) => setTimeout(resolve, 900));
+    assert.notEqual(await state(one, group.id), null, "someone who just joined keeps the call open");
+    await pool.query("UPDATE dm_calls SET last_join_at = now() - interval '1 minute' WHERE conversation_id = $1 AND ended_at IS NULL", [group.id]);
+    scheduleDmCallSync(group.id, true);
+    await new Promise((resolve) => setTimeout(resolve, 900));
     assert.equal(await state(one, group.id), null);
     assert.equal((await pool.query("SELECT count(*)::int AS n FROM dm_calls WHERE ended_at IS NULL")).rows[0].n, 0);
 

@@ -560,6 +560,7 @@ export const voiceChats = pgTable(
     startedAt: timestamp("started_at", { withTimezone: true, precision: 3 }).notNull().defaultNow(),
     // Set while nobody is in the room, so the sweeper can end abandoned chats.
     emptySince: timestamp("empty_since", { withTimezone: true, precision: 3 }).defaultNow(),
+    lastJoinAt: timestamp("last_join_at", { withTimezone: true, precision: 3 }),
     endedAt: timestamp("ended_at", { withTimezone: true, precision: 3 }),
   },
   (table) => [
@@ -583,6 +584,7 @@ export const dmCalls = pgTable(
     participantCount: integer("participant_count").notNull().default(0),
     startedAt: timestamp("started_at", { withTimezone: true, precision: 3 }).notNull().defaultNow(),
     emptySince: timestamp("empty_since", { withTimezone: true, precision: 3 }).defaultNow(),
+    lastJoinAt: timestamp("last_join_at", { withTimezone: true, precision: 3 }),
     endedAt: timestamp("ended_at", { withTimezone: true, precision: 3 }),
   },
   (table) => [
