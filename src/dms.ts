@@ -7,7 +7,7 @@ import { z } from "zod";
 import { AuthError } from "./auth/provider.ts";
 import { requireApprovedUser, requireUser } from "./auth/request.ts";
 import { db } from "./db/index.ts";
-import { dmAttachments, dmConversations, dmDevices, dmMembers, dmMessages, dmPollVotes, dmReactions, dmReceipts, mediaDeletions, notifications, users } from "./db/schema.ts";
+import { type DmSystemEvent, dmAttachments, dmCallParticipants, dmCalls, dmConversations, dmDevices, dmMembers, dmMessages, dmPollVotes, dmReactions, dmReceipts, mediaDeletions, notifications, users } from "./db/schema.ts";
 import { activeMemberIds, activeMembers, insertSystemMessage, latestSequence, memberOf } from "./dm-members.ts";
 import { discardStagedUpload, stageMediaUpload } from "./storage/media-lifecycle.ts";
 import { getAvatar, requireAvatarStorage } from "./storage/r2.ts";
@@ -16,6 +16,7 @@ import {
   messageInput, messageProof, newDevice, parseInput, pendingLifetime, validDeviceAccess, validDeviceKeys, validSignature,
 } from "./dm-protocol.ts";
 import { userSelection } from "./user-data.ts";
+import { clearUnreachableUnread } from "./dm-unread.ts";
 import { recordNotification } from "./notification-events.ts";
 import { attachmentLimit, groupLimit, requestLimit, validReaction } from "./dm-protocol.ts";
 import { previewIconForPost, previewImageForPost, previewsForPost } from "./link-previews.ts";
@@ -363,6 +364,63 @@ router.post("/devices/:targetId/envelopes", async (req, res) => {
   res.json({ stored });
 });
 
+async function readHistoryTarget(viewerId: string, id: string, targetId: string) {
+  const conversation = await readConversation(viewerId, id);
+  if (conversation.kind !== "group" || conversation.self.status !== "accepted") throw new AuthError(403, "dm_group_forbidden");
+  const target = await db.query.dmDevices.findFirst({ where: and(eq(dmDevices.id, targetId), currentDevices) });
+  requireActive(target);
+  const owner = conversation.members.find((row) => row.userId === target.userId);
+  if (!owner || owner.status !== "accepted" || owner.userId === viewerId) throw new AuthError(404, "dm_device_not_found");
+  return { conversation, target };
+}
+
+router.get("/conversations/:id/devices/:targetId/backfill", async (req, res) => {
+  const viewer = await requireApprovedUser(req);
+  const id = parseInput(identifier, req.params.id);
+  const targetId = parseInput(identifier, req.params.targetId);
+  const { device: actorId, after } = parseInput(backfillQuery, req.query);
+  const actor = await requireDeviceAccess(req, viewer.id, actorId);
+  const { conversation, target } = await readHistoryTarget(viewer.id, id, targetId);
+  const rows = await db.select({
+    id: dmMessages.id, conversationId: dmMessages.conversationId, senderId: dmMessages.senderId,
+    senderDeviceId: dmMessages.senderDeviceId, version: dmMessages.version, sequence: dmMessages.sequence,
+    envelope: sql<string>`(${dmMessages.envelopes} ->> ${actor.id}::text)`,
+  }).from(dmMessages).where(and(
+    eq(dmMessages.conversationId, conversation.id), eq(dmMessages.kind, "user"), isNull(dmMessages.deletedAt),
+    gt(dmMessages.sequence, conversation.self.joinedSequence),
+    sql`jsonb_exists(${dmMessages.envelopes}, ${actor.id})`,
+    sql`not jsonb_exists(${dmMessages.envelopes}, ${target.id})`,
+    after !== undefined ? gt(dmMessages.sequence, after) : undefined,
+  )).orderBy(asc(dmMessages.sequence)).limit(backfillLimit + 1);
+  const page = rows.slice(0, backfillLimit);
+  res.json({ messages: page.map((row) => ({ ...row, sequence: String(row.sequence) })), more: rows.length > backfillLimit });
+});
+
+router.post("/conversations/:id/devices/:targetId/envelopes", async (req, res) => {
+  const viewer = await requireUser(req);
+  const id = parseInput(identifier, req.params.id);
+  const targetId = parseInput(identifier, req.params.targetId);
+  const { deviceId, items } = parseInput(envelopeBatch, req.body);
+  await requireDeviceAccess(req, viewer.id, deviceId, envelopeBinding(items));
+  let stored = 0;
+  await db.transaction(async (tx) => {
+    await lockAccounts(tx, [viewer.id]);
+    const actor = await readDevice(viewer.id, deviceId, tx);
+    requireActive(actor);
+    const { conversation, target } = await readHistoryTarget(viewer.id, id, targetId);
+    for (const { messageId, envelope } of items) {
+      const result = await tx.execute(sql`
+        update dm_messages m set envelopes = m.envelopes || jsonb_build_object(${target.id}::text, ${envelope}::text)
+        where m.id = ${messageId} and m.conversation_id = ${conversation.id} and m.kind = 'user' and m.deleted_at is null
+          and jsonb_exists(m.envelopes, ${actor.id}) and not jsonb_exists(m.envelopes, ${target.id})
+          and m.sequence > ${conversation.self.joinedSequence}
+        returning m.id`);
+      stored += result.rows.length;
+    }
+  });
+  res.json({ stored });
+});
+
 router.post("/devices/:id/:action", async (req, res) => {
   const viewer = await requireUser(req);
   const targetId = parseInput(identifier, req.params.id);
@@ -413,6 +471,7 @@ router.get("/conversations", async (req, res) => {
   const rows = await db.select({
     id: dmConversations.id, kind: dmConversations.kind, name: dmConversations.name,
     lastMessageAt: dmConversations.lastMessageAt, role: self.role,
+    muted: sql<boolean>`${self.mutedAt} is not null`,
     invitedBy: sql<string | null>`case when ${direct} then ${dmConversations.invitedBy} else ${self.invitedBy} end`,
     inviteStatus: sql<"pending" | "accepted" | "declined">`case when ${direct} then ${dmConversations.inviteStatus}::text else ${self.status}::text end`,
     unread: sql<number>`coalesce(${unreadByConversation.count}, 0)`,
@@ -447,6 +506,40 @@ router.get("/conversations", async (req, res) => {
     return [{ ...row, peer: peer ?? null, members }];
   });
   res.json({ conversations });
+});
+
+router.get("/muted", async (req, res) => {
+  const viewer = await requireApprovedUser(req);
+  const rows = await db.select({ id: dmMembers.conversationId }).from(dmMembers)
+    .where(and(eq(dmMembers.userId, viewer.id), isNull(dmMembers.leftAt), isNotNull(dmMembers.mutedAt)));
+  res.json({ ids: rows.map(({ id }) => id) });
+});
+
+router.get("/conversations/:id/unread-messages", async (req, res) => {
+  const viewer = await requireApprovedUser(req);
+  const id = parseInput(identifier, req.params.id);
+  await readConversation(viewer.id, id);
+  await db.transaction(async (tx) => {
+    if (await clearUnreachableUnread(tx, viewer.id, id))
+      await publishDmChange(tx, viewer.id, { type: "conversation", id, roster: false, read: true });
+  });
+  const rows = await db.select({ subject: notifications.subject }).from(notifications).where(and(
+    eq(notifications.recipientId, viewer.id), eq(notifications.conversationId, id), unreadMessageNotification,
+  ));
+  res.json({ ids: rows.flatMap(({ subject }) => subject ? [subject] : []) });
+});
+
+router.put("/conversations/:id/mute", async (req, res) => {
+  const viewer = await requireUser(req);
+  const id = parseInput(identifier, req.params.id);
+  const { muted } = parseInput(z.strictObject({ muted: z.boolean() }), req.body);
+  await readConversation(viewer.id, id);
+  await db.transaction(async (tx) => {
+    await tx.update(dmMembers).set({ mutedAt: muted ? new Date() : null })
+      .where(and(eq(dmMembers.conversationId, id), eq(dmMembers.userId, viewer.id), isNull(dmMembers.leftAt)));
+    await publishDmChange(tx, viewer.id, { type: "conversation", id, roster: true });
+  });
+  res.sendStatus(204);
 });
 
 router.get("/unread", async (req, res) => {
@@ -652,7 +745,7 @@ router.post("/conversations/:id/invite", async (req, res) => {
         throw new AuthError(409, "dm_invite_already_answered");
       }
       if (response === "declined") return leaveGroup(tx, current, viewer.id, deviceId);
-      await tx.update(dmMembers).set({ status: "accepted" })
+      await tx.update(dmMembers).set({ status: "accepted", joinedSequence: 0n })
         .where(and(eq(dmMembers.conversationId, id), eq(dmMembers.userId, viewer.id)));
       await publishRoster(tx, id, current.ids);
     });
@@ -862,6 +955,28 @@ async function readsReceipts(userId: string) {
 }
 
 // Receipts are reciprocal: only viewers who share theirs see them, and only from readers who share theirs.
+async function callStatuses(messages: { id: string; system?: DmSystemEvent | null }[]) {
+  const wanted = messages.flatMap(({ id, system }) => system?.type === "call" && system.callId ? [{ id, callId: system.callId }] : []);
+  const found = new Map<string, { startedAt: string; endedAt: string | null; joinedIds: string[] }>();
+  if (!wanted.length) return found;
+  const callIds = wanted.map(({ callId }) => callId);
+  const [calls, joined] = await Promise.all([
+    db.select({ id: dmCalls.id, startedAt: dmCalls.startedAt, endedAt: dmCalls.endedAt }).from(dmCalls).where(inArray(dmCalls.id, callIds)),
+    db.select({ callId: dmCallParticipants.callId, userId: dmCallParticipants.userId }).from(dmCallParticipants)
+      .where(inArray(dmCallParticipants.callId, callIds)),
+  ]);
+  for (const { id, callId } of wanted) {
+    const call = calls.find((row) => row.id === callId);
+    if (!call) continue;
+    found.set(id, {
+      startedAt: call.startedAt.toISOString(),
+      endedAt: call.endedAt?.toISOString() ?? null,
+      joinedIds: joined.filter((row) => row.callId === callId).map((row) => row.userId),
+    });
+  }
+  return found;
+}
+
 async function withReactions<T extends Selected>(messages: T[], viewerId: string) {
   if (!messages.length) return [];
   const ids = messages.map(({ id }) => id);
@@ -877,11 +992,13 @@ async function withReactions<T extends Selected>(messages: T[], viewerId: string
         .orderBy(dmReceipts.readAt)
       : []),
   ]);
+  const calls = await callStatuses(messages as { id: string; system?: DmSystemEvent | null }[]);
   const reactionsByMessage = byMessage(reactions);
   const votesByMessage = byMessage(votes);
   const receiptsByMessage = byMessage(receipts);
   return messages.map((message) => ({
     ...message, sequence: String(message.sequence),
+    ...(calls.has(message.id) ? { call: calls.get(message.id) } : {}),
     reactions: reactionsByMessage.get(message.id) ?? [],
     votes: votesByMessage.get(message.id) ?? [],
     readBy: receiptsByMessage.get(message.id) ?? [],
@@ -1004,7 +1121,8 @@ router.put("/conversations/:id/read", async (req, res) => {
       inArray(notifications.kind, ["dm_message", "dm_invite"]), isNull(notifications.readAt),
       or(inArray(notifications.subject, delivered.map((message) => message.id)), inArray(notifications.subject, systemIds)),
     )).returning({ id: notifications.id });
-    if (updated.length) await publishDmChange(tx, viewer.id, { type: "conversation", id: conversation.id, roster: false, read: true });
+    const unreachable = await clearUnreachableUnread(tx, viewer.id, conversation.id);
+    if (updated.length || unreachable) await publishDmChange(tx, viewer.id, { type: "conversation", id: conversation.id, roster: false, read: true });
     const others = delivered.filter(({ senderId }) => senderId !== viewer.id);
     const receipts = others.length ? await tx.insert(dmReceipts)
       .values(others.map((message) => ({ messageId: message.id, userId: viewer.id, readAt: now })))

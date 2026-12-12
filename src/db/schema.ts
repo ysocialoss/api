@@ -28,6 +28,8 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 
+export type PresenceStatus = "online" | "idle" | "dnd" | "offline";
+
 export const userRole = pgEnum("user_role", ["admin", "moderator", "user"]);
 
 export const notificationKind = pgEnum("notification_kind", [
@@ -42,6 +44,7 @@ export const notificationKind = pgEnum("notification_kind", [
   "friends_repost",
   "friend",
   "voice_chat_invite",
+  "dm_call",
 ]);
 export const moderationActivity = pgTable("moderation_activity", {
   id: uuid().defaultRandom().primaryKey(),
@@ -79,6 +82,9 @@ export const users = pgTable(
     dmOptedOut: boolean("dm_opted_out").notNull().default(false),
     dmReadReceipts: boolean("dm_read_receipts").notNull().default(true),
     hideNotificationContent: boolean("hide_notification_content").notNull().default(false),
+    presenceStatus: text("presence_status").$type<PresenceStatus>().notNull().default("online"),
+    presenceSeenAt: timestamp("presence_seen_at", { withTimezone: true }),
+    presenceAway: boolean("presence_away").notNull().default(false),
     mutedNotificationKinds: text("muted_notification_kinds").$type<(typeof notificationKind.enumValues)[number]>().array().notNull().default(sql`'{}'::text[]`),
     navigation: text().array(),
     avatarKey: text("avatar_key"),
@@ -115,6 +121,7 @@ export const users = pgTable(
     ),
     check("users_bio_check", sql`char_length(${table.bio}) <= 2000`),
     check("users_colour_check", sql`${table.colour} ~ '^#[0-9A-Fa-f]{6}$'`),
+    check("users_presence_status_check", sql`${table.presenceStatus} in ('online', 'idle', 'dnd', 'offline')`),
   ],
 );
 
@@ -199,6 +206,7 @@ export const dmMembers = pgTable("dm_members", {
   joinedSequence: bigint("joined_sequence", { mode: "bigint" }).notNull().default(0n),
   hiddenAt: timestamp("hidden_at", { withTimezone: true }),
   leftAt: timestamp("left_at", { withTimezone: true }),
+  mutedAt: timestamp("muted_at", { withTimezone: true }),
 }, (table) => [
   primaryKey({ name: "dm_members_pk", columns: [table.conversationId, table.userId] }),
   index("dm_members_user_idx").on(table.userId).where(sql`${table.leftAt} is null`),
@@ -206,8 +214,9 @@ export const dmMembers = pgTable("dm_members", {
 
 export type DmSystemEvent = {
   // identity_changed: the actor reset their chat identity, so others see a new security code.
-  type: "created" | "added" | "removed" | "left" | "renamed" | "promoted" | "demoted" | "identity_changed";
+  type: "created" | "added" | "removed" | "left" | "renamed" | "promoted" | "demoted" | "call" | "identity_changed";
   actorId: string;
+  callId?: string;
   targetIds?: string[];
   name?: string | null;
 };
@@ -561,6 +570,59 @@ export const voiceChats = pgTable(
   ],
 );
 
+export const dmCalls = pgTable(
+  "dm_calls",
+  {
+    id: uuid().defaultRandom().primaryKey(),
+    conversationId: uuid("conversation_id")
+      .notNull()
+      .references(() => dmConversations.id, { onDelete: "cascade" }),
+    startedBy: uuid("started_by")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    participantCount: integer("participant_count").notNull().default(0),
+    startedAt: timestamp("started_at", { withTimezone: true, precision: 3 }).notNull().defaultNow(),
+    emptySince: timestamp("empty_since", { withTimezone: true, precision: 3 }).defaultNow(),
+    endedAt: timestamp("ended_at", { withTimezone: true, precision: 3 }),
+  },
+  (table) => [
+    uniqueIndex("dm_calls_conversation_live_idx").on(table.conversationId).where(sql`${table.endedAt} is null`),
+    index("dm_calls_empty_idx").on(table.emptySince).where(sql`${table.endedAt} is null`),
+    check("dm_calls_count_check", sql`${table.participantCount} >= 0`),
+  ],
+);
+
+export const dmCallParticipants = pgTable(
+  "dm_call_participants",
+  {
+    callId: uuid("call_id")
+      .notNull()
+      .references(() => dmCalls.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    joinedAt: timestamp("joined_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.callId, table.userId] })],
+);
+
+export const dmCallRings = pgTable(
+  "dm_call_rings",
+  {
+    callId: uuid("call_id")
+      .notNull()
+      .references(() => dmCalls.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    ringsUntil: timestamp("rings_until", { withTimezone: true, precision: 3 }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.callId, table.userId] }),
+    index("dm_call_rings_user_idx").on(table.userId),
+  ],
+);
+
 export const voiceChatInvitees = pgTable(
   "voice_chat_invitees",
   {
@@ -904,7 +966,7 @@ export const notifications = pgTable(
     check(
       "notifications_subject_check",
       sql`case
-        when ${table.kind}::text in ('dm_invite', 'dm_message') then ${table.conversationId} is not null and ${table.postId} is null
+        when ${table.kind}::text in ('dm_invite', 'dm_message', 'dm_call') then ${table.conversationId} is not null and ${table.postId} is null
         when ${table.kind}::text in ('follow', 'friend') then ${table.conversationId} is null and ${table.postId} is null
         else ${table.conversationId} is null and ${table.postId} is not null
       end`,

@@ -47,6 +47,7 @@ export async function flushPushDeliveries(send = webpush.sendNotification) {
           actor: userSelection,
           hideContent: recipient.hideNotificationContent,
           mutedKinds: recipient.mutedNotificationKinds,
+          status: recipient.presenceStatus,
           content: posts.content,
           hasGif: sql<boolean>`${posts.gif} IS NOT NULL`,
           hasVoice: sql<boolean>`${posts.voice} IS NOT NULL`,
@@ -79,9 +80,7 @@ export async function flushPushDeliveries(send = webpush.sendNotification) {
         !event ||
         event.notification.readAt ||
         event.mutedKinds.includes(event.notification.kind) ||
-        event.subscription.mutedForever ||
-        (event.subscription.mutedUntil &&
-          event.subscription.mutedUntil > new Date()) ||
+        event.status === "dnd" ||
         event.expiresAt <= new Date() ||
         event.notification.recipientId !== event.subscription.userId
       ) {

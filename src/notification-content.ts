@@ -39,6 +39,15 @@ export function pushNotificationContent({ notification, actor, content, hideCont
 }) {
   const { id, kind, conversationId, postId } = notification;
   const base = { id, title: "ysocial" };
+  if (kind === "dm_call") {
+    const caller = actor.displayName || actor.handle;
+    return {
+      ...base,
+      body: group === null ? `${caller} is calling you` : `${caller} is calling in ${group || "a group chat"}`,
+      icon: actor.avatarUrl ?? "/favicon.png",
+      url: conversationId ? `/messages/${conversationId}` : "/messages",
+    };
+  }
   if (kind === "dm_invite" || kind === "dm_message") {
     return {
       ...base,

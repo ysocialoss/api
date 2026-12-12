@@ -446,6 +446,22 @@ test("DMs preserve legacy notifications and update live readers across API repli
       const read = await post(alice);
       await request(bob, path + "/read", { method: "PUT", body: { deviceId: bob.device.id, messageIds: [read.id] }, device: bob.device, binding: JSON.stringify([read.id]), status: 204 });
       assert.deepEqual(await flush(), []);
+      const unread = await request(bob, path + "/unread-messages");
+      assert.ok(unread.ids.includes(first.id));
+      assert.ok(!unread.ids.includes(read.id));
+      const { rows: [orphan] } = await pool.query(
+        `INSERT INTO dm_messages (id, conversation_id, sender_id, sender_device_id, version, iv, ciphertext, signature, envelopes, kind)
+         VALUES (gen_random_uuid(), $1, $2, $3, 1, 'iv', 'ct', 'sig', '{}', 'user') RETURNING id`, [id, alice.id, alice.device.id],
+      );
+      await pool.query(
+        "INSERT INTO notifications (recipient_id, actor_id, kind, conversation_id, subject) VALUES ($1, $2, 'dm_message', $3, $4)",
+        [bob.id, alice.id, id, orphan.id],
+      );
+      const healed = await request(bob, path + "/unread-messages");
+      assert.ok(!healed.ids.includes(orphan.id));
+      assert.ok(healed.ids.includes(first.id));
+      const { rows: [cleared] } = await pool.query("SELECT read_at FROM notifications WHERE subject = $1", [orphan.id]);
+      assert.ok(cleared.read_at);
       const gone = await post(alice);
       await request(alice, path + "/messages/" + gone.id, { method: "DELETE", status: 204 });
       assert.deepEqual(await flush(), []);

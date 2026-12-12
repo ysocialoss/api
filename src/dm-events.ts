@@ -5,9 +5,11 @@ import type { db } from "./db/index.ts";
 const change = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("conversation"), id: z.uuid(), roster: z.boolean(), message: z.uuid().optional(), read: z.literal(true).optional(), receipts: z.literal(true).optional() }),
   z.strictObject({ type: z.literal("typing"), id: z.uuid(), userId: z.uuid() }),
+  z.strictObject({ type: z.literal("call"), id: z.uuid() }),
   z.strictObject({ type: z.literal("devices") }),
   z.strictObject({ type: z.literal("notifications") }),
   z.strictObject({ type: z.literal("previews"), hidden: z.boolean() }),
+  z.strictObject({ type: z.literal("status"), status: z.enum(["online", "idle", "dnd", "offline"]) }),
 ]);
 export const dmEvent = z.strictObject({ userId: z.uuid(), change });
 type Change = z.infer<typeof change>;
