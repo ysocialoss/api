@@ -45,6 +45,15 @@ test("rate limits count in Postgres, reset per window, fail open and answer 429 
       assert.equal(await hits("contact:198.51.100.1"), 1);
     });
 
+    await t.test("voice state writes are limited per person", async () => {
+      const start = Math.ceil(Date.now() / 60_000) * 60_000 + 1_000;
+      const person = randomUUID();
+      for (let count = 0; count < limits.policies.voice_state.limit; count += 1) await limits.consume("voice_state", person, start);
+      await assert.rejects(limits.consume("voice_state", person, start), (error) =>
+        error instanceof limits.RateLimitError && error.status === 429 && error.limit === 120);
+      await limits.consume("voice_state", randomUUID(), start);
+    });
+
     await t.test("IPv6 clients share a counter per /64", () => {
       assert.equal(limits.clientKey({ ip: "2001:db8:1:2:aaaa::1" }), "2001:db8:1:2::/64");
       assert.equal(limits.clientKey({ ip: "2001:db8:1:2:bbbb::9" }), "2001:db8:1:2::/64");

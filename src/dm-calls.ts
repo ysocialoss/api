@@ -7,6 +7,7 @@ import { dmCallParticipants, dmCallRings, dmCalls, dmConversations, dmMessages, 
 import { AuthError } from "./auth/provider.ts";
 import { requireApprovedUser, requireUser } from "./auth/request.ts";
 import { blockState } from "./blocks.ts";
+import { limitUser } from "./rate-limits.ts";
 import { publishDmChange } from "./dm-events.ts";
 import { insertSystemMessage } from "./dm-members.ts";
 import { recordNotification } from "./notification-events.ts";
@@ -15,11 +16,15 @@ import {
   cachedIdentities,
   closeVoiceChatRoom,
   forgetRoomReads,
+  idleSql,
   liveParticipants,
   mintRoomToken,
   rooms,
   voiceChatsEnabled,
+  watchingAttribute,
+  watchingSchema,
 } from "./voice-chats.ts";
+import { DM_CALL_SWEEP_LOCK, withSweepLock } from "./sweep-lock.ts";
 
 const RING_MS = 30_000;
 const EMPTY_GRACE_MS = 10_000;
@@ -72,11 +77,15 @@ async function dropCallNotifications(database: Executor, callId: string, recipie
   ));
 }
 
-export async function endDmCall(callId: string, conversationId: string) {
+export async function endDmCall(callId: string, conversationId: string, options: { idleFor?: number } = {}) {
   const ended = await db.transaction(async (tx) => {
     const rows = await tx.update(dmCalls)
       .set({ endedAt: new Date(), participantCount: 0 })
-      .where(and(eq(dmCalls.id, callId), sql`${dmCalls.endedAt} is null`))
+      .where(and(
+        eq(dmCalls.id, callId),
+        sql`${dmCalls.endedAt} is null`,
+        options.idleFor === undefined ? undefined : idleSql(dmCalls, options.idleFor),
+      ))
       .returning({ id: dmCalls.id });
     if (!rows.length) return false;
     await tx.delete(dmCallRings).where(eq(dmCallRings.callId, callId));
@@ -157,7 +166,7 @@ async function syncCount(conversationId: string, closeIfEmpty: boolean) {
   if (!closeIfEmpty || participants.length) return;
   const [open] = await db.select({ id: dmCalls.id }).from(dmCalls)
     .where(and(eq(dmCalls.conversationId, conversationId), sql`${dmCalls.endedAt} is null`));
-  if (open) await endDmCall(open.id, conversationId);
+  if (open) await endDmCall(open.id, conversationId, { idleFor: 0 });
 }
 
 const pendingSyncs = new Map<string, boolean>();
@@ -219,14 +228,17 @@ router.post("/conversations/:id/call", async (req, res) => {
       if (!state.blocking && !state.blockedBy) reachable.push(other);
     }
     if (direct && !reachable.length) throw new AuthError(403, "dm_blocked");
-    let [live] = await tx.select().from(dmCalls).where(and(eq(dmCalls.conversationId, id), sql`${dmCalls.endedAt} is null`));
+    let [live] = await tx.update(dmCalls)
+      .set({ lastJoinAt: new Date() })
+      .where(and(eq(dmCalls.conversationId, id), sql`${dmCalls.endedAt} is null`))
+      .returning();
     if (!live) {
       if (!input.data.start) throw new AuthError(410, "dm_call_ended");
       if (self.optedOut) throw new AuthError(403, "dm_opted_out");
       const callable = reachable.filter((person) => !person.optedOut);
       if (!callable.length) throw new AuthError(direct ? 403 : 409, direct ? "dm_recipient_opted_out" : "dm_call_nobody");
       const ringable = callable.filter((person) => !person.muted);
-      [live] = await tx.insert(dmCalls).values({ conversationId: id, startedBy: user.id }).returning();
+      [live] = await tx.insert(dmCalls).values({ conversationId: id, startedBy: user.id, lastJoinAt: new Date() }).returning();
       const until = new Date(Date.now() + RING_MS);
       if (ringable.length) await tx.insert(dmCallRings).values(ringable.map((person) => ({ callId: live.id, userId: person.id, ringsUntil: until })));
       for (const person of ringable)
@@ -262,6 +274,7 @@ router.post("/conversations/:id/call/decline", async (req, res) => {
 
 router.post("/conversations/:id/call/deafen", async (req, res) => {
   const user = await requireUser(req);
+  await limitUser("voice_state", user.id);
   const id = conversationId(req.params.id);
   const input = z.strictObject({ deafened: z.boolean() }).safeParse(req.body);
   if (!input.success) throw new AuthError(400, "invalid_voice_chat_state");
@@ -270,6 +283,22 @@ router.post("/conversations/:id/call/deafen", async (req, res) => {
   const inside = (await liveParticipants(roomOf(id))).some((participant) => participant.identity === user.id);
   if (!inside) throw new AuthError(409, "not_in_voice_chat");
   await rooms().updateParticipant(roomOf(id), user.id, { attributes: { deafened: input.data.deafened ? "1" : "" } });
+  res.sendStatus(204);
+});
+
+router.post("/conversations/:id/call/watching", async (req, res) => {
+  const user = await requireUser(req);
+  await limitUser("voice_state", user.id);
+  const id = conversationId(req.params.id);
+  const input = watchingSchema.safeParse(req.body);
+  if (!input.success) throw new AuthError(400, "invalid_voice_chat_state");
+  const people = await acceptedPeople(db, id);
+  if (!people.some((person) => person.id === user.id)) throw new AuthError(404, "dm_conversation_not_found");
+  const participants = await liveParticipants(roomOf(id));
+  if (!participants.some((participant) => participant.identity === user.id)) throw new AuthError(409, "not_in_voice_chat");
+  await rooms().updateParticipant(roomOf(id), user.id, {
+    attributes: { watching: watchingAttribute(input.data.watching, participants, user.id) },
+  });
   res.sendStatus(204);
 });
 
@@ -282,27 +311,7 @@ export function startDmCallSweeper() {
     if (running) return;
     running = true;
     try {
-      await db.execute(sql`delete from dm_call_rings where rings_until < now() - interval '1 minute'`);
-      const open = await db.select({ id: dmCalls.id, conversationId: dmCalls.conversationId }).from(dmCalls)
-        .where(sql`${dmCalls.endedAt} is null`)
-        .limit(500);
-      if (!open.length) return;
-      const live = new Map((await rooms().listRooms(open.map((call) => roomOf(call.conversationId))))
-        .map((room) => [room.name, room.numParticipants]));
-      await writeCounts(new Map(open.map((call) => [call.conversationId, live.get(roomOf(call.conversationId)) ?? 0])));
-      const expired = await db.select({ id: dmCalls.id, conversationId: dmCalls.conversationId }).from(dmCalls)
-        .where(and(
-          sql`${dmCalls.endedAt} is null`,
-          eq(dmCalls.participantCount, 0),
-          sql`${dmCalls.emptySince} < ${new Date(Date.now() - EMPTY_GRACE_MS)}`,
-        ))
-        .limit(100);
-      for (const call of expired) {
-        const participants = await liveParticipants(roomOf(call.conversationId)).catch(() => null);
-        if (participants === null) continue;
-        if (participants.length) await writeCounts(new Map([[call.conversationId, participants.length]]));
-        else await endDmCall(call.id, call.conversationId);
-      }
+      await withSweepLock(DM_CALL_SWEEP_LOCK, sweepDmCalls);
     } catch (error) {
       console.error("dm call sweep failed", error);
     } finally {
@@ -312,4 +321,28 @@ export function startDmCallSweeper() {
   const timer = setInterval(() => void sweep(), SWEEP_INTERVAL_MS);
   timer.unref();
   return () => clearInterval(timer);
+}
+
+async function sweepDmCalls() {
+  await db.execute(sql`delete from dm_call_rings where rings_until < now() - interval '1 minute'`);
+  const open = await db.select({ id: dmCalls.id, conversationId: dmCalls.conversationId }).from(dmCalls)
+    .where(sql`${dmCalls.endedAt} is null`)
+    .limit(500);
+  if (!open.length) return;
+  const live = new Map((await rooms().listRooms(open.map((call) => roomOf(call.conversationId))))
+    .map((room) => [room.name, room.numParticipants]));
+  await writeCounts(new Map(open.map((call) => [call.conversationId, live.get(roomOf(call.conversationId)) ?? 0])));
+  const expired = await db.select({ id: dmCalls.id, conversationId: dmCalls.conversationId }).from(dmCalls)
+    .where(and(
+      sql`${dmCalls.endedAt} is null`,
+      eq(dmCalls.participantCount, 0),
+      sql`${dmCalls.emptySince} < ${new Date(Date.now() - EMPTY_GRACE_MS)}`,
+    ))
+    .limit(100);
+  for (const call of expired) {
+    const participants = await liveParticipants(roomOf(call.conversationId)).catch(() => null);
+    if (participants === null) continue;
+    if (participants.length) await writeCounts(new Map([[call.conversationId, participants.length]]));
+    else await endDmCall(call.id, call.conversationId, { idleFor: EMPTY_GRACE_MS });
+  }
 }

@@ -1,5 +1,5 @@
 import express, { Router } from "express";
-import { and, eq, inArray, isNotNull, isNull, lt, notInArray, or, sql } from "drizzle-orm";
+import { type AnyColumn, and, eq, inArray, isNotNull, isNull, lt, notInArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   AccessToken,
@@ -13,12 +13,15 @@ import { env } from "./config.ts";
 import { AuthError } from "./auth/provider.ts";
 import { requireUser, readViewerId } from "./auth/request.ts";
 import { blockState } from "./blocks.ts";
+import { limitUser } from "./rate-limits.ts";
 import { voiceChatAllowedSql } from "./post-data.ts";
 import { publishLiveChange } from "./live-events.ts";
 import { userSelection } from "./user-data.ts";
 import { dmCallConversation, scheduleDmCallSync } from "./dm-calls.ts";
+import { VOICE_CHAT_SWEEP_LOCK, withSweepLock } from "./sweep-lock.ts";
 
 const TOKEN_TTL_SECONDS = 10 * 60;
+export const JOIN_GRACE_MS = 20_000;
 // A chat nobody has been in for this long is over.
 const EMPTY_GRACE_MS = 30_000;
 const SWEEP_INTERVAL_MS = 10_000;
@@ -56,14 +59,22 @@ export async function closeVoiceChatRoom(postId: string) {
   }
 }
 
-// Voice only: no camera, screen share or data messages. Host-muted people can only listen.
+// Voice and screen sharing: no camera or data messages. Host-muted people can only listen.
 function grants(canSpeak: boolean) {
   return {
     canSubscribe: true,
     canPublish: canSpeak,
-    canPublishSources: canSpeak ? [TrackSource.MICROPHONE] : [],
+    canPublishSources: canSpeak ? [TrackSource.MICROPHONE, TrackSource.SCREEN_SHARE, TrackSource.SCREEN_SHARE_AUDIO] : [],
     canPublishData: false,
   };
+}
+
+export const MAX_WATCHED_STREAMS = 25;
+export const watchingSchema = z.strictObject({ watching: z.array(z.uuid()).max(MAX_WATCHED_STREAMS) });
+
+export function watchingAttribute(ids: string[], participants: { identity: string }[], self: string) {
+  const present = new Set(participants.map((participant) => participant.identity));
+  return [...new Set(ids)].filter((id) => id !== self && present.has(id)).join(",");
 }
 
 export async function mintRoomToken(room: string, userId: string, canSpeak: boolean) {
@@ -103,6 +114,17 @@ export async function liveParticipants(postId: string) {
     if ((error as { status?: number }).status === 404) return [];
     throw error;
   }
+}
+
+type IdleColumns = { participantCount: AnyColumn; emptySince: AnyColumn; lastJoinAt: AnyColumn };
+export function idleSql(table: IdleColumns, idleFor: number) {
+  const emptyBefore = new Date(Date.now() - idleFor);
+  const joinedBefore = new Date(Date.now() - JOIN_GRACE_MS);
+  return and(
+    eq(table.participantCount, 0),
+    idleFor > 0 ? lt(table.emptySince, emptyBefore) : undefined,
+    or(isNull(table.lastJoinAt), lt(table.lastJoinAt, joinedBefore)),
+  );
 }
 
 type Chat = typeof voiceChats.$inferSelect;
@@ -146,11 +168,15 @@ export async function probeVoiceServer(): Promise<Probe> {
   return probe;
 }
 
-export async function endChat(postId: string) {
+export async function endChat(postId: string, options: { idleFor?: number } = {}) {
   const ended = await db.transaction(async (tx) => {
     const rows = await tx.update(voiceChats)
       .set({ endedAt: new Date(), participantCount: 0 })
-      .where(and(eq(voiceChats.postId, postId), isNull(voiceChats.endedAt)))
+      .where(and(
+        eq(voiceChats.postId, postId),
+        isNull(voiceChats.endedAt),
+        options.idleFor === undefined ? undefined : idleSql(voiceChats, options.idleFor),
+      ))
       .returning({ postId: voiceChats.postId });
     await tx.delete(voiceChatKickVotes).where(eq(voiceChatKickVotes.postId, postId));
     if (rows.length) await publishLiveChange(tx, [postId]);
@@ -266,6 +292,11 @@ router.post("/:postId/token", async (req, res) => {
   const inside = participants.some((participant) => participant.identity === user.id);
   if (!inside && participants.length >= env.VOICE_CHAT_MAX_PARTICIPANTS)
     throw new AuthError(409, "voice_chat_full");
+  const joining = await db.update(voiceChats)
+    .set({ lastJoinAt: new Date() })
+    .where(and(eq(voiceChats.postId, chat.postId), isNull(voiceChats.endedAt)))
+    .returning({ postId: voiceChats.postId });
+  if (!joining.length) throw new AuthError(410, "voice_chat_ended");
   res.json(await mintRoomToken(chat.postId, user.id, !chat.mutedIds.includes(user.id)));
 });
 
@@ -302,6 +333,7 @@ const toggleSchema = (key: string) => z.strictObject({ [key]: z.boolean() });
 /** Others see a deafened person with a crossed-out headphone. */
 router.post("/:postId/deafen", async (req, res) => {
   const user = await requireUser(req);
+  await limitUser("voice_state", user.id);
   const input = toggleSchema("deafened").safeParse(req.body);
   if (!input.success) throw new AuthError(400, "invalid_voice_chat_state");
   const chat = await readChat(req.params.postId, user.id);
@@ -313,9 +345,25 @@ router.post("/:postId/deafen", async (req, res) => {
   res.sendStatus(204);
 });
 
+router.post("/:postId/watching", async (req, res) => {
+  const user = await requireUser(req);
+  await limitUser("voice_state", user.id);
+  const input = watchingSchema.safeParse(req.body);
+  if (!input.success) throw new AuthError(400, "invalid_voice_chat_state");
+  const chat = await readChat(req.params.postId, user.id);
+  if (chat.endedAt) throw new AuthError(410, "voice_chat_ended");
+  const participants = await liveParticipants(chat.postId);
+  if (!inRoom(participants, user.id)) throw new AuthError(409, "not_in_voice_chat");
+  await rooms().updateParticipant(chat.postId, user.id, {
+    attributes: { watching: watchingAttribute(input.data.watching, participants, user.id) },
+  });
+  res.sendStatus(204);
+});
+
 /** The host mutes someone for everyone. They stay muted when they rejoin. */
 router.post("/:postId/mute/:userId", async (req, res) => {
   const user = await requireUser(req);
+  await limitUser("voice_state", user.id);
   const target = z.uuid().safeParse(req.params.userId);
   const input = toggleSchema("muted").safeParse(req.body);
   if (!target.success || !input.success) throw new AuthError(400, "invalid_voice_chat_state");
@@ -346,6 +394,7 @@ router.post("/:postId/mute/:userId", async (req, res) => {
  */
 router.post("/:postId/kick-vote/:userId", async (req, res) => {
   const user = await requireUser(req);
+  await limitUser("voice_state", user.id);
   const target = z.uuid().safeParse(req.params.userId);
   const input = toggleSchema("vote").safeParse(req.body);
   if (!target.success || !input.success) throw new AuthError(400, "invalid_voice_chat_state");
@@ -360,6 +409,7 @@ router.post("/:postId/kick-vote/:userId", async (req, res) => {
   if (present.length < needed) throw new AuthError(409, "vote_kick_unavailable");
 
   const voters = await db.transaction(async (tx) => {
+    await tx.execute(sql`select 1 from voice_chats where post_id = ${chat.postId}::uuid for update`);
     const key = and(eq(voiceChatKickVotes.postId, chat.postId), eq(voiceChatKickVotes.targetId, target.data));
     if (input.data.vote)
       await tx.insert(voiceChatKickVotes)
@@ -429,41 +479,7 @@ export function startVoiceChatSweeper() {
     if (running) return;
     running = true;
     try {
-      const open = await db.select({ postId: voiceChats.postId }).from(voiceChats)
-        .where(isNull(voiceChats.endedAt))
-        .limit(500);
-      if (!open.length) return;
-      const moderated = await db.select({ postId: voiceChats.postId }).from(voiceChats)
-        .innerJoin(posts, eq(posts.id, voiceChats.postId))
-        .innerJoin(users, eq(users.id, voiceChats.hostId))
-        .where(and(isNull(voiceChats.endedAt), or(isNotNull(posts.hiddenAt), isNotNull(users.bannedAt))));
-      for (const { postId } of moderated) await endChat(postId);
-      const live = new Map((await rooms().listRooms(open.map(({ postId }) => postId)))
-        .map((room) => [room.name, room.numParticipants]));
-      await writeCounts(new Map(open.map(({ postId }) => [postId, live.get(postId) ?? 0])));
-      for (const { postId } of open) {
-        if (!live.get(postId)) continue;
-        const participants = await liveParticipants(postId).catch(() => []);
-        const ids = participants.map((participant) => participant.identity).filter((id) => z.uuid().safeParse(id).success);
-        if (!ids.length) continue;
-        const allowed = new Set((await db.select({ id: users.id }).from(users)
-          .where(and(inArray(users.id, ids), isNull(users.bannedAt)))).map(({ id }) => id));
-        for (const id of ids)
-          if (!allowed.has(id)) await rooms().removeParticipant(postId, id).catch(() => undefined);
-      }
-      const expired = await db.select({ postId: voiceChats.postId }).from(voiceChats)
-        .where(and(
-          isNull(voiceChats.endedAt),
-          eq(voiceChats.participantCount, 0),
-          lt(voiceChats.emptySince, new Date(Date.now() - EMPTY_GRACE_MS)),
-        ))
-        .limit(100);
-      for (const { postId } of expired) {
-        const participants = await liveParticipants(postId).catch(() => null);
-        if (participants === null) continue;
-        if (participants.length) await writeCounts(new Map([[postId, participants.length]]));
-        else await endChat(postId);
-      }
+      await withSweepLock(VOICE_CHAT_SWEEP_LOCK, sweepVoiceChats);
     } catch (error) {
       console.error("voice chat sweep failed", error);
     } finally {
@@ -473,4 +489,42 @@ export function startVoiceChatSweeper() {
   const timer = setInterval(() => void sweep(), SWEEP_INTERVAL_MS);
   timer.unref();
   return () => clearInterval(timer);
+}
+
+async function sweepVoiceChats() {
+  const open = await db.select({ postId: voiceChats.postId }).from(voiceChats)
+    .where(isNull(voiceChats.endedAt))
+    .limit(500);
+  if (!open.length) return;
+  const moderated = await db.select({ postId: voiceChats.postId }).from(voiceChats)
+    .innerJoin(posts, eq(posts.id, voiceChats.postId))
+    .innerJoin(users, eq(users.id, voiceChats.hostId))
+    .where(and(isNull(voiceChats.endedAt), or(isNotNull(posts.hiddenAt), isNotNull(users.bannedAt))));
+  for (const { postId } of moderated) await endChat(postId);
+  const live = new Map((await rooms().listRooms(open.map(({ postId }) => postId)))
+    .map((room) => [room.name, room.numParticipants]));
+  await writeCounts(new Map(open.map(({ postId }) => [postId, live.get(postId) ?? 0])));
+  for (const { postId } of open) {
+    if (!live.get(postId)) continue;
+    const participants = await liveParticipants(postId).catch(() => []);
+    const ids = participants.map((participant) => participant.identity).filter((id) => z.uuid().safeParse(id).success);
+    if (!ids.length) continue;
+    const allowed = new Set((await db.select({ id: users.id }).from(users)
+      .where(and(inArray(users.id, ids), isNull(users.bannedAt)))).map(({ id }) => id));
+    for (const id of ids)
+      if (!allowed.has(id)) await rooms().removeParticipant(postId, id).catch(() => undefined);
+  }
+  const expired = await db.select({ postId: voiceChats.postId }).from(voiceChats)
+    .where(and(
+      isNull(voiceChats.endedAt),
+      eq(voiceChats.participantCount, 0),
+      lt(voiceChats.emptySince, new Date(Date.now() - EMPTY_GRACE_MS)),
+    ))
+    .limit(100);
+  for (const { postId } of expired) {
+    const participants = await liveParticipants(postId).catch(() => null);
+    if (participants === null) continue;
+    if (participants.length) await writeCounts(new Map([[postId, participants.length]]));
+    else await endChat(postId, { idleFor: EMPTY_GRACE_MS });
+  }
 }

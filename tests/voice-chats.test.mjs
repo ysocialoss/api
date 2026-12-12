@@ -174,7 +174,9 @@ test("voice chat posts: audiences, tokens, host controls and webhooks", async ()
     assert.equal(claims.sub, friend.id);
     assert.equal(claims.video.room, friendsChat.id);
     assert.equal(claims.video.canPublishData, false);
-    assert.deepEqual(claims.video.canPublishSources, ["microphone"]);
+    assert.deepEqual(claims.video.canPublishSources, ["microphone", "screen_share", "screen_share_audio"]);
+    const { rows: [joinMark] } = await pool.query("SELECT last_join_at FROM voice_chats WHERE post_id = $1", [friendsChat.id]);
+    assert.ok(joinMark.last_join_at);
 
     // The room fills up at VOICE_CHAT_MAX_PARTICIPANTS; people already inside can rejoin.
     livekit.rooms.set(friendsChat.id, new Set([host.id, friend.id, randomUUID()]));
@@ -220,9 +222,23 @@ test("voice chat posts: audiences, tokens, host controls and webhooks", async ()
     // --- deafen, host mute and vote kick --------------------------------------
     const updates = () => livekit.calls.filter((call) => call.method === "UpdateParticipant");
     await expect(`/api/voice-chats/${publicChat.id}/deafen`, { user: friend, method: "POST", body: { deafened: true } }, 409);
+    await expect(`/api/voice-chats/${publicChat.id}/watching`, { user: friend, method: "POST", body: { watching: [host.id] } }, 409);
     livekit.rooms.set(publicChat.id, new Set([host.id, friend.id, stranger.id, invitee.id]));
     await expect(`/api/voice-chats/${publicChat.id}/deafen`, { user: friend, method: "POST", body: { deafened: true } }, 204);
     assert.deepEqual(updates().at(-1).input.attributes, { deafened: "1" });
+
+    const watch = (user, watching, status = 204) =>
+      expect(`/api/voice-chats/${publicChat.id}/watching`, { user, method: "POST", body: { watching } }, status);
+    await watch(friend, "everyone", 400);
+    await watch(friend, ["not-a-uuid"], 400);
+    await watch(friend, Array.from({ length: 26 }, () => randomUUID()), 400);
+    await expect(`/api/voice-chats/${publicChat.id}/watching`, { user: friend, method: "POST", body: { watching: [], extra: 1 } }, 400);
+    await watch(friend, [host.id, host.id, friend.id, randomUUID(), stranger.id]);
+    assert.equal(updates().at(-1).input.identity, friend.id);
+    assert.deepEqual(updates().at(-1).input.attributes, { watching: `${host.id},${stranger.id}` });
+    await watch(friend, []);
+    assert.deepEqual(updates().at(-1).input.attributes, { watching: "" });
+    await expect(`/api/voice-chats/${publicChat.id}/watching`, { method: "POST", body: { watching: [] } }, 401);
 
     await expect(`/api/voice-chats/${publicChat.id}/mute/${stranger.id}`, { user: friend, method: "POST", body: { muted: true } }, 403);
     await expect(`/api/voice-chats/${publicChat.id}/mute/${stranger.id}`, { user: host, method: "POST", body: { muted: true } }, 204);
@@ -232,6 +248,7 @@ test("voice chat posts: audiences, tokens, host controls and webhooks", async ()
     let muted = await expect(`/api/voice-chats/${publicChat.id}/token`, { user: stranger, method: "POST" });
     let mutedClaims = JSON.parse(Buffer.from(muted.token.split(".")[1], "base64url").toString());
     assert.equal(mutedClaims.video.canPublish, false);
+    assert.deepEqual(mutedClaims.video.canPublishSources ?? [], []);
     assert.equal(mutedClaims.attributes.hostMuted, "1");
     await expect(`/api/voice-chats/${publicChat.id}/mute/${stranger.id}`, { user: host, method: "POST", body: { muted: false } }, 204);
     muted = await expect(`/api/voice-chats/${publicChat.id}/token`, { user: stranger, method: "POST" });
@@ -257,6 +274,27 @@ test("voice chat posts: audiences, tokens, host controls and webhooks", async ()
     // With only one other person left, a vote kick is not possible.
     livekit.rooms.set(publicChat.id, new Set([friend.id, invitee.id]));
     await expect(`/api/voice-chats/${publicChat.id}/kick-vote/${invitee.id}`, { user: friend, method: "POST", body: { vote: true } }, 409);
+
+    const target = await account("vc_target");
+    livekit.rooms.set(publicChat.id, new Set([host.id, friend.id, invitee.id, target.id, randomUUID()]));
+    const tallies = await Promise.all([host, friend, invitee].map((user) =>
+      expect(`/api/voice-chats/${publicChat.id}/kick-vote/${target.id}`, { user, method: "POST", body: { vote: true } })));
+    assert.deepEqual(tallies.map((entry) => entry.votes).sort(), [1, 2, 3]);
+    assert.equal(tallies.filter((entry) => entry.kicked).length, 1);
+    assert.equal(livekit.rooms.get(publicChat.id).has(target.id), false);
+
+    const { endChat, JOIN_GRACE_MS } = await import("../src/voice-chats.ts");
+    const idleChat = await startChat(invitee, "idle", { audience: "public" });
+    await pool.query("UPDATE voice_chats SET participant_count = 0, empty_since = now() - interval '1 minute' WHERE post_id = $1", [idleChat.id]);
+    await expect(`/api/voice-chats/${idleChat.id}/token`, { user: friend, method: "POST" });
+    assert.equal(await endChat(idleChat.id, { idleFor: 30_000 }), false);
+    await pool.query("UPDATE voice_chats SET last_join_at = now() - $2 * interval '1 millisecond' WHERE post_id = $1", [idleChat.id, JOIN_GRACE_MS + 1000]);
+    await pool.query("UPDATE voice_chats SET participant_count = 1 WHERE post_id = $1", [idleChat.id]);
+    assert.equal(await endChat(idleChat.id, { idleFor: 30_000 }), false);
+    await pool.query("UPDATE voice_chats SET participant_count = 0 WHERE post_id = $1", [idleChat.id]);
+    assert.equal(await endChat(idleChat.id, { idleFor: 30_000 }), true);
+    await expect(`/api/voice-chats/${idleChat.id}/token`, { user: friend, method: "POST" }, 410);
+    livekit.rooms.set(publicChat.id, new Set([friend.id, invitee.id]));
 
     const { AccessToken } = await import("livekit-server-sdk");
     async function webhook(event) {

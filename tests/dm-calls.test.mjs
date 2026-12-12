@@ -152,6 +152,17 @@ test("dm calls: ringing, joining, declining and ending", async () => {
     await expect(`/api/dms/conversations/${direct.id}/call/deafen`, { user: two, method: "POST", body: { deafened: true } }, 204);
     assert.ok(livekit.calls.some(({ method, input }) => method === "UpdateParticipant" && input.identity === two.id));
     await expect(`/api/dms/conversations/${direct.id}/call/deafen`, { user: three, method: "POST", body: { deafened: true } }, 404);
+    const watching = (user, list, status = 204) =>
+      expect(`/api/dms/conversations/${direct.id}/call/watching`, { user, method: "POST", body: { watching: list } }, status);
+    await watching(two, [one.id, two.id, three.id]);
+    const update = livekit.calls.filter(({ method }) => method === "UpdateParticipant").at(-1).input;
+    assert.equal(update.identity, two.id);
+    assert.deepEqual(update.attributes, { watching: one.id });
+    await watching(two, ["nope"], 400);
+    await watching(three, [one.id], 404);
+    livekit.rooms.set(`dm-${direct.id}`, new Set([one.id]));
+    await watching(two, [one.id], 409);
+    livekit.rooms.set(`dm-${direct.id}`, new Set([one.id, two.id]));
 
     await endDmCall(started.callId, direct.id);
     assert.equal(await state(one, direct.id), null);
@@ -174,6 +185,10 @@ test("dm calls: ringing, joining, declining and ending", async () => {
     await new Promise((resolve) => setTimeout(resolve, 900));
     assert.notEqual(await state(one, group.id), null);
     livekit.rooms.set(`dm-${group.id}`, new Set());
+    scheduleDmCallSync(group.id, true);
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    assert.notEqual(await state(one, group.id), null, "someone who just joined keeps the call open");
+    await pool.query("UPDATE dm_calls SET last_join_at = now() - interval '1 minute' WHERE conversation_id = $1 AND ended_at IS NULL", [group.id]);
     scheduleDmCallSync(group.id, true);
     await new Promise((resolve) => setTimeout(resolve, 900));
     assert.equal(await state(one, group.id), null);

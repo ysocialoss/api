@@ -30,6 +30,7 @@ export const policies = {
   invite_redeem_ip: { limit: 10, windowMs: hour },
   connect: { limit: 20, windowMs: hour },
   appeal: { limit: 5, windowMs: 24 * hour },
+  voice_state: { limit: 120, windowMs: minute },
 } satisfies Record<string, Policy>;
 
 export type PolicyName = keyof typeof policies;
