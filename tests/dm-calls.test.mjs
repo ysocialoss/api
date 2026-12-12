@@ -188,10 +188,11 @@ test("dm calls: ringing, joining, declining and ending", async () => {
     scheduleDmCallSync(group.id, true);
     await new Promise((resolve) => setTimeout(resolve, 900));
     assert.notEqual(await state(one, group.id), null, "someone who just joined keeps the call open");
-    await pool.query("UPDATE dm_calls SET last_join_at = now() - interval '1 minute' WHERE conversation_id = $1 AND ended_at IS NULL", [group.id]);
-    scheduleDmCallSync(group.id, true);
-    await new Promise((resolve) => setTimeout(resolve, 900));
-    assert.equal(await state(one, group.id), null);
+    await pool.query("UPDATE dm_calls SET last_join_at = now() - interval '5 seconds' WHERE conversation_id = $1 AND ended_at IS NULL", [group.id]);
+    await expect(`/api/dms/conversations/${group.id}/call/left`, { user: outsider, method: "POST" }, 404);
+    await expect(`/api/dms/conversations/${group.id}/call/left`, { user: one, method: "POST" }, 204);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    assert.equal(await state(one, group.id), null, "the call ends as soon as the last person has left");
     assert.equal((await pool.query("SELECT count(*)::int AS n FROM dm_calls WHERE ended_at IS NULL")).rows[0].n, 0);
 
     const events = (await pool.query("SELECT system FROM dm_messages WHERE conversation_id = $1 AND kind = 'system' ORDER BY sequence", [group.id])).rows.map((row) => row.system);
