@@ -30,6 +30,8 @@ const RING_MS = 30_000;
 const EMPTY_GRACE_MS = 10_000;
 const SWEEP_INTERVAL_MS = 5_000;
 const SYNC_DELAY_MS = 500;
+const LEFT_JOIN_GRACE_MS = 2_000;
+const LEFT_SYNC_DELAY_MS = 150;
 const ROOM_PREFIX = "dm-";
 
 type Executor = Pick<typeof db, "select" | "insert" | "update" | "delete" | "execute">;
@@ -77,14 +79,14 @@ async function dropCallNotifications(database: Executor, callId: string, recipie
   ));
 }
 
-export async function endDmCall(callId: string, conversationId: string, options: { idleFor?: number } = {}) {
+export async function endDmCall(callId: string, conversationId: string, options: { idleFor?: number; joinGrace?: number } = {}) {
   const ended = await db.transaction(async (tx) => {
     const rows = await tx.update(dmCalls)
       .set({ endedAt: new Date(), participantCount: 0 })
       .where(and(
         eq(dmCalls.id, callId),
         sql`${dmCalls.endedAt} is null`,
-        options.idleFor === undefined ? undefined : idleSql(dmCalls, options.idleFor),
+        options.idleFor === undefined ? undefined : idleSql(dmCalls, options.idleFor, options.joinGrace),
       ))
       .returning({ id: dmCalls.id });
     if (!rows.length) return false;
@@ -166,7 +168,7 @@ async function syncCount(conversationId: string, closeIfEmpty: boolean) {
   if (!closeIfEmpty || participants.length) return;
   const [open] = await db.select({ id: dmCalls.id }).from(dmCalls)
     .where(and(eq(dmCalls.conversationId, conversationId), sql`${dmCalls.endedAt} is null`));
-  if (open) await endDmCall(open.id, conversationId, { idleFor: 0 });
+  if (open) await endDmCall(open.id, conversationId, { idleFor: 0, joinGrace: LEFT_JOIN_GRACE_MS });
 }
 
 const pendingSyncs = new Map<string, boolean>();
@@ -270,6 +272,17 @@ router.post("/conversations/:id/call/decline", async (req, res) => {
     await publishToMembers(tx, id, people);
   });
   res.sendStatus(204);
+});
+
+router.post("/conversations/:id/call/left", async (req, res) => {
+  const user = await requireUser(req);
+  await limitUser("voice_state", user.id);
+  const id = conversationId(req.params.id);
+  const people = await acceptedPeople(db, id);
+  if (!people.some((person) => person.id === user.id)) throw new AuthError(404, "dm_conversation_not_found");
+  res.sendStatus(204);
+  await new Promise((resolve) => setTimeout(resolve, LEFT_SYNC_DELAY_MS));
+  await syncCount(id, true).catch((error) => console.error("dm call leave sync failed", error));
 });
 
 router.post("/conversations/:id/call/deafen", async (req, res) => {

@@ -117,9 +117,9 @@ export async function liveParticipants(postId: string) {
 }
 
 type IdleColumns = { participantCount: AnyColumn; emptySince: AnyColumn; lastJoinAt: AnyColumn };
-export function idleSql(table: IdleColumns, idleFor: number) {
+export function idleSql(table: IdleColumns, idleFor: number, joinGrace = JOIN_GRACE_MS) {
   const emptyBefore = new Date(Date.now() - idleFor);
-  const joinedBefore = new Date(Date.now() - JOIN_GRACE_MS);
+  const joinedBefore = new Date(Date.now() - joinGrace);
   return and(
     eq(table.participantCount, 0),
     idleFor > 0 ? lt(table.emptySince, emptyBefore) : undefined,
