@@ -22,6 +22,7 @@ import { decrypt, decryptJson, encrypt, hash, random } from "./auth/secrets.ts";
 import { readSession } from "./auth/session.ts";
 import { inviteCodePattern, redeemInvite } from "./invites.ts";
 import { translationEnabled } from "./translate.ts";
+import { revokeProviderSessions } from "./user-removal.ts";
 
 const router = Router();
 const callbackPath = "/auth/callback";
@@ -401,6 +402,32 @@ router.post("/terms", async (req, res) => {
     }).where(eq(users.id, user.id));
     await publishAccountChange(tx, user.id);
   });
+  res.sendStatus(204);
+});
+router.delete("/me", async (req, res) => {
+  requireOrigin(req);
+  const revokeTokens = await db.transaction(async (tx) => {
+    const [active] = await tx
+      .select({ identityId: authSessions.identityId })
+      .from(authSessions)
+      .where(and(eq(authSessions.tokenHash, hash(sessionToken(req))), gt(authSessions.expiresAt, new Date())))
+      .for("update");
+    if (!active) throw new AuthError(401, "sign_in_required");
+    const [identity] = await tx
+      .select({ userId: authIdentities.userId })
+      .from(authIdentities)
+      .where(eq(authIdentities.id, active.identityId))
+      .for("update");
+    if (!identity) throw new AuthError(401, "sign_in_required");
+    if (identity.userId) throw new AuthError(409, "profile_exists");
+    const sessions = await tx.delete(authSessions)
+      .where(eq(authSessions.identityId, active.identityId))
+      .returning({ encryptedTokens: authSessions.encryptedTokens });
+    await tx.delete(authIdentities).where(eq(authIdentities.id, active.identityId));
+    return sessions.map(({ encryptedTokens }) => encryptedTokens);
+  });
+  res.clearCookie("session", cookieOptions(env.APP_ORIGIN));
+  await revokeProviderSessions(revokeTokens);
   res.sendStatus(204);
 });
 router.post(["/logout", "/admin/logout"], async (req, res) => {
