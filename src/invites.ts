@@ -76,9 +76,9 @@ router.get("/", async (req, res) => {
       expiresAt: invite.expiresAt.toISOString(),
       redeemedAt: invite.redeemedAt?.toISOString() ?? null,
       status: inviteStatus(invite, now),
-      redeemedBy: invite.redeemedAt
-        ? { handle: invite.redeemedHandle, displayName: invite.redeemedName }
-        : null,
+      redeemedBy: invite.redeemedHandle === null
+        ? null
+        : { handle: invite.redeemedHandle, displayName: invite.redeemedName ?? "" },
     })),
   });
 });
