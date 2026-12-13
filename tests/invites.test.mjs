@@ -188,6 +188,12 @@ test("invites respect the allowance, are redeemed once and approve the new user"
     const { rows: [logged] } = await query("SELECT count(*)::int AS n FROM moderation_activity WHERE action = 'setInviteAllowance'");
     assert.equal(logged.n, 2);
 
+    await query("DELETE FROM users WHERE id = $1", [invitee.id]);
+    const afterDelete = await (await call(inviter.token, "/api/invites")).json();
+    const gone = afterDelete.invites.find((invite) => invite.code === code);
+    assert.equal(gone.status, "redeemed");
+    assert.equal(gone.redeemedBy, null);
+
     const staffCall = (path, method = "GET", body, token = staff.token) => fetch(base + path, {
       method,
       headers: { Cookie: `session=${token}`, Origin: "http://localhost:3200", "Content-Type": "application/json" },
