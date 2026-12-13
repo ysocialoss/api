@@ -5,12 +5,12 @@ import {
   recentAvatarLimit,
 } from "./storage/media-lifecycle.ts";
 import { Router } from "express";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { readViewerId, requireProfileOwner } from "./auth/request.ts";
 import { AuthError } from "./auth/provider.ts";
 import { db } from "./db/index.ts";
-import { avatarHistory, users } from "./db/schema.ts";
+import { authIdentities, avatarHistory, users } from "./db/schema.ts";
 import { stageAvatarUpload } from "./storage/profile-upload.ts";
 import { getAvatar } from "./storage/r2.ts";
 
@@ -71,6 +71,39 @@ router.delete("/recent/:file", async (req, res) => {
   const viewer = await requireProfileOwner(req);
   await removeRecentAvatar(viewer.id, `avatars/${avatarFile(req.params.file)}`);
   res.sendStatus(204);
+});
+const identityTypes = new Set(["image/png", "image/jpeg", "image/webp", "image/gif", "image/avif"]);
+const identityMaxBytes = 2 * 1024 * 1024;
+router.get("/identity/:userId", async (req, res) => {
+  const userId = z.string().uuid().safeParse(req.params.userId);
+  if (!userId.success) throw new AuthError(404, "avatar_not_found");
+  const [row] = await db
+    .select({ picture: authIdentities.picture })
+    .from(users)
+    .innerJoin(authIdentities, and(eq(authIdentities.userId, users.id), isNull(authIdentities.deletedAt)))
+    .where(and(eq(users.id, userId.data), isNull(users.avatarKey), eq(users.identityAvatarHidden, false)))
+    .limit(1);
+  const picture = z.string().url().startsWith("https://").safeParse(row?.picture);
+  if (!picture.success) throw new AuthError(404, "avatar_not_found");
+  let upstream: Response;
+  try {
+    upstream = await fetch(picture.data, {
+      redirect: "error",
+      headers: { Accept: "image/*", "User-Agent": "YSocial Avatar Proxy" },
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch {
+    throw new AuthError(502, "avatar_unavailable");
+  }
+  const type = upstream.headers.get("content-type")?.split(";")[0].trim().toLowerCase() ?? "";
+  const length = Number(upstream.headers.get("content-length") ?? 0);
+  if (!upstream.ok || !upstream.body || !identityTypes.has(type) || length > identityMaxBytes) {
+    await upstream.body?.cancel();
+    throw new AuthError(upstream.status === 404 ? 404 : 502, "avatar_unavailable");
+  }
+  const body = Buffer.from(await upstream.arrayBuffer());
+  if (body.length > identityMaxBytes) throw new AuthError(502, "avatar_unavailable");
+  res.set({ "Cache-Control": "public, max-age=600", "Cross-Origin-Resource-Policy": "same-origin" }).type(type).send(body);
 });
 router.get("/:file", async (req, res) => {
   // Keep previously uploaded PNG avatars readable.
