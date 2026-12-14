@@ -14,3 +14,6 @@ export const createDatabase = (client: pg.Pool | pg.PoolClient) =>
   drizzle({ client, schema });
 export const db = createDatabase(pool);
 pool.on("error", (error) => console.error("PostgreSQL pool error", error));
+pool.on("connect", (client) => {
+  client.on("error", (error) => console.error({ event: "database_connection_lost", code: (error as { code?: string }).code }));
+});
