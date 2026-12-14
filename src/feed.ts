@@ -4,7 +4,7 @@ import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "./db/index.ts";
 import { feedEvents, users } from "./db/schema.ts";
-import { requireApprovedUser, requireUser } from "./auth/request.ts";
+import { requireApprovedUser, requireProfileOwner, requireUser } from "./auth/request.ts";
 import { AuthError } from "./auth/provider.ts";
 import { followingFeed } from "./feed-entries.ts";
 import { readCursor } from "./posts.ts";
@@ -42,7 +42,7 @@ router.get("/preferences", async (req, res) => {
 
 const preferencesSchema = z.strictObject({ personalize: z.boolean() });
 router.patch("/preferences", async (req, res) => {
-  const user = await requireUser(req);
+  const user = await requireProfileOwner(req);
   const input = preferencesSchema.safeParse(req.body);
   if (!input.success) throw new AuthError(400, "invalid_feed_preferences");
   const alreadyOn = user.feedPersonalize && user.feedChoiceAt !== null;

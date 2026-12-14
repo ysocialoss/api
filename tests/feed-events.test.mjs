@@ -226,6 +226,19 @@ test("feed activity is logged, gated by personalization, and the following feed 
       assert.deepEqual(kept, { personalize: false, chosen: true, cleared: 1 });
     });
 
+    await t.test("a choice made while awaiting approval is kept", async () => {
+      const pia = await account("pia", "user", false);
+      await query("UPDATE users SET approved_at = NULL WHERE id = $1", [pia.id]);
+      assert.equal((await call(pia, "GET", "/api/feed/preferences")).status, 403);
+      const saved = await call(pia, "PATCH", "/api/feed/preferences", { personalize: false });
+      assert.equal(saved.status, 200);
+      assert.deepEqual(await saved.json(), { personalize: false, chosen: true, cleared: 0 });
+      await query("UPDATE users SET approved_at = now() WHERE id = $1", [pia.id]);
+      const me = await (await call(pia, "GET", "/auth/me")).json();
+      assert.equal(me.feedChoiceNeeded, false);
+      assert.equal(me.user.feedPersonalize, false);
+    });
+
     await t.test("the following feed shows followees, their reposts and the viewer, nothing else", async () => {
       const erin = await account("erin");
       const frank = await account("frank");
