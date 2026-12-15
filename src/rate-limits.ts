@@ -25,6 +25,7 @@ export const policies = {
   dm_conversation: { limit: 30, windowMs: hour },
   upload: { limit: 60, windowMs: hour },
   search: { limit: 60, windowMs: minute },
+  song_search: { limit: 150, windowMs: 10 * minute, code: "song_search_limit" },
   profile_update: { limit: 30, windowMs: hour },
   invite: { limit: 10, windowMs: hour },
   invite_redeem_ip: { limit: 10, windowMs: hour },
