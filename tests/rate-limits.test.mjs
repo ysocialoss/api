@@ -88,6 +88,21 @@ test("rate limits count in Postgres, reset per window, fail open and answer 429 
       assert.equal(await query("SELECT 1 FROM posts").then((result) => result.rowCount), 0);
     });
 
+    await t.test("song search is counted in Postgres and answers song_search_limit", async () => {
+      const { rows: [user] } = await query("INSERT INTO users (handle, display_name, approved_at) VALUES ('rl_songs', 'rl_songs', now()) RETURNING id");
+      const { rows: [identity] } = await query(
+        "INSERT INTO auth_identities (issuer, subject, user_id) VALUES ('https://test.invalid', 'rl_songs', $1) RETURNING id", [user.id]);
+      const token = randomUUID();
+      await query(
+        "INSERT INTO auth_sessions (token_hash, identity_id, encrypted_tokens, refresh_after, expires_at) VALUES ($1, $2, 'unused', now() + interval '1 day', now() + interval '2 days')",
+        [hash(token), identity.id]);
+      for (let count = 0; count < limits.policies.song_search.limit; count += 1) await limits.limitUser("song_search", user.id);
+      const response = await fetch(`${base}/api/songs/search?q=daft`, { headers: { Cookie: `session=${token}` } });
+      assert.equal(response.status, 429);
+      assert.equal((await response.json()).error, "song_search_limit");
+      assert.equal(response.headers.get("ratelimit-policy"), "150;w=600");
+    });
+
     await t.test("the per-IP baseline caps /api but not health checks", async () => {
       // Stay inside one fixed one-minute window for the whole test.
       const left = 60_000 - (Date.now() % 60_000);

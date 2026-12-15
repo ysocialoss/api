@@ -7,6 +7,7 @@ import { AuthError } from "./auth/provider.ts";
 import { requireApprovedUser } from "./auth/request.ts";
 import { db } from "./db/index.ts";
 import { songs, type SongLinks } from "./db/schema.ts";
+import { limitUser } from "./rate-limits.ts";
 import { coverHash, coverSizes, coverUrl, fetchTrack, searchTracks, type SearchResult } from "./deezer.ts";
 import { adoptKnownLinks } from "./song-link-queue.ts";
 import { songLinksEnabled } from "./song-links.ts";
@@ -127,20 +128,6 @@ function previewUrlFor(id: number, force = false): Promise<string | null> {
   return started;
 }
 
-const searchWindow = 10 * 60_000;
-const searchLimit = 150;
-const recentSearches = new Map<string, number[]>();
-
-function searchLimited(userId: string, now: number) {
-  const hits = (recentSearches.get(userId) ?? []).filter((time) => now - time < searchWindow);
-  const limited = hits.length >= searchLimit;
-  if (!limited) hits.push(now);
-  recentSearches.set(userId, hits);
-  if (recentSearches.size > 5000)
-    for (const [key, times] of recentSearches) if (!times.some((time) => now - time < searchWindow)) recentSearches.delete(key);
-  return limited;
-}
-
 const searchCache = new Map<string, { at: number; value: { items: SearchResult[]; nextIndex: number | null } }>();
 const searchCacheLimit = 300;
 
@@ -166,7 +153,7 @@ router.get("/search", async (req, res) => {
     index: z.string().regex(/^\d{1,4}$/).transform(Number).default(0),
   }).safeParse(req.query);
   if (!input.success) throw new AuthError(400, "invalid_search");
-  if (searchLimited(user.id, Date.now())) throw new AuthError(429, "song_search_limit");
+  await limitUser("song_search", user.id);
   res.set("Cache-Control", "no-store");
   res.json(await cachedSearch(input.data.q, input.data.index));
 });
