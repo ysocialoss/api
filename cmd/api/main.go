@@ -1,34 +1,23 @@
 package main
 
 import (
-	"fmt"
 	"log"
 	"net/http"
-	"os"
 
-	"github.com/joho/godotenv"
+	"ysocial.cc/api/internal/config"
+	"ysocial.cc/api/internal/health"
 )
 
-func healthHandler(w http.ResponseWriter, r *http.Request) {
-	fmt.Fprint(w, "Healthy!!")
-}
-
 func main() {
-	// load .env
-	err := godotenv.Load()
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	port := os.Getenv("PORT")
+	cfg := config.Load()
 
 	mux := http.NewServeMux()
 
 	// routers
-	mux.HandleFunc("GET /health", healthHandler)
+	mux.HandleFunc("GET /health", health.Handler)
 
-	log.Printf("Listening on :%s", port)
-	err = http.ListenAndServe(":"+port, mux)
+	log.Printf("Listening on :%s", cfg.Port)
+	err := http.ListenAndServe(":"+cfg.Port, mux)
 	if err != nil {
 		log.Fatal(err)
 	}
