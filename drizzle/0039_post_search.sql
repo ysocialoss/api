@@ -1,1 +1,0 @@
-CREATE INDEX "posts_content_search_idx" ON "posts" USING gin (to_tsvector('simple', "content"));

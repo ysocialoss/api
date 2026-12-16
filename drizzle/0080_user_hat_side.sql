@@ -1,1 +1,0 @@
-ALTER TABLE "users" ADD COLUMN "hat_side" text;

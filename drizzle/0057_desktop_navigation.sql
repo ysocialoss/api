@@ -1,1 +1,0 @@
-ALTER TABLE "users" ADD COLUMN "desktop_navigation" text[];
