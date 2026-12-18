@@ -25,7 +25,7 @@ import adminSafety from "./safety/admin-safety.ts";
 import adminContact from "./admin-contact.ts";
 import { badgeKeys, badgePresets, hasBadgeKey, resolveBadges, type BadgeKey, type StoredBadge } from "./profile-badges.ts";
 import { pronounsSchema } from "./pronouns.ts";
-import { displayNameSchema } from "./display-name.ts";
+import { adminDisplayNameSchema } from "./display-name.ts";
 import { hasTooManyBlankLines } from "./blank-lines.ts";
 import { imageFlagCutoff, maxPostImages, postImageUploadBody, processPostImage, savePostImage, sendPostImage, storedImage } from "./post-images.ts";
 import { stageAvatarUpload, stageBannerUpload } from "./storage/profile-upload.ts";
@@ -664,7 +664,7 @@ router.delete("/posts/:id/attachments/:kind{/:imageId}", async (req, res) => {
   res.sendStatus(204);
 });
 
-const nameChange = z.strictObject({ action: z.literal("changeName"), value: displayNameSchema });
+const nameChange = z.strictObject({ action: z.literal("changeName"), value: adminDisplayNameSchema });
 const bioChange = z.strictObject({ action: z.literal("changeBio"), value: z.string().trim().min(1).max(160).refine((value) => !hasTooManyBlankLines(value)) });
 const profileChange = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("clearBio") }),
