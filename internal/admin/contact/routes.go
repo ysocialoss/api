@@ -1,0 +1,14 @@
+package contact
+
+import "net/http"
+
+// Routes is mounted at /api/admin/contact.
+func Routes() http.Handler {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /{$}", getRootHandler)
+	mux.HandleFunc("PATCH /{id}", patchIDHandler)
+	mux.HandleFunc("DELETE /{id}", deleteIDHandler)
+
+	return mux
+}

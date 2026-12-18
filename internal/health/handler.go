@@ -2,23 +2,20 @@ package health
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"time"
 )
 
-type Health struct {
-	Status string           `json:"status"`
-	Checks map[string]Check `json:"checks"`
+func liveHandler(w http.ResponseWriter, r *http.Request) {
+	fmt.Fprint(w, "live")
 }
 
-// eg. database, r2, klipy...
-type Check struct {
-	Status    string    `json:"status"`
-	CheckedAt time.Time `json:"checkedAt"`
-	LatencyMs int64     `json:"latencyMs"`
+func readyHandler(w http.ResponseWriter, r *http.Request) {
+	fmt.Fprint(w, "ready")
 }
 
-func Handler(w http.ResponseWriter, r *http.Request) {
+func healthHandler(w http.ResponseWriter, r *http.Request) {
 	health := Health{
 		Status: "ok",
 		Checks: map[string]Check{
