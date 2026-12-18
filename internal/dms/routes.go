@@ -1,10 +1,14 @@
 package dms
 
-import "net/http"
+import (
+	"net/http"
+
+	"ysocial.cc/api/internal/httpx"
+)
 
 // Routes is mounted at /api/dms.
 func Routes() http.Handler {
-	mux := http.NewServeMux()
+	mux := httpx.NewMux()
 
 	mux.HandleFunc("GET /preferences", getPreferencesHandler)
 	mux.HandleFunc("PUT /preferences/read-receipts", putPreferencesReadReceiptsHandler)

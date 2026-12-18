@@ -1,10 +1,14 @@
 package wrapped
 
-import "net/http"
+import (
+	"net/http"
+
+	"ysocial.cc/api/internal/httpx"
+)
 
 // Routes is mounted at /api/wrapped.
 func Routes() http.Handler {
-	mux := http.NewServeMux()
+	mux := httpx.NewMux()
 
 	mux.HandleFunc("GET /{year}", getYearHandler)
 

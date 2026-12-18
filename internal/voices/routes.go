@@ -1,10 +1,14 @@
 package voices
 
-import "net/http"
+import (
+	"net/http"
+
+	"ysocial.cc/api/internal/httpx"
+)
 
 // Routes is mounted at /api/voices.
 func Routes() http.Handler {
-	mux := http.NewServeMux()
+	mux := httpx.NewMux()
 
 	mux.HandleFunc("POST /{$}", postRootHandler)
 	mux.HandleFunc("POST /audio", postAudioHandler)

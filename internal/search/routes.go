@@ -1,10 +1,14 @@
 package search
 
-import "net/http"
+import (
+	"net/http"
+
+	"ysocial.cc/api/internal/httpx"
+)
 
 // Routes is mounted at /api/search.
 func Routes() http.Handler {
-	mux := http.NewServeMux()
+	mux := httpx.NewMux()
 
 	mux.HandleFunc("GET /{$}", getRootHandler)
 

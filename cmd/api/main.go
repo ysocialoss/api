@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"log"
 	"net/http"
 
@@ -46,6 +47,12 @@ import (
 	"ysocial.cc/api/internal/wrapped"
 )
 
+func say(name string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "%s (it saw path %q)", name, r.URL.Path)
+	}
+}
+
 func main() {
 	cfg := config.Load()
 
@@ -54,6 +61,15 @@ func main() {
 	// routers
 	health.Routes(mux)
 	root.Routes(mux)
+
+	// Unknown API paths answer in JSON, like every other API error.
+	// "/api/" catches /api/nope; more specific patterns such as /api/status and
+	// the mounts below still win. The bare "/api" would otherwise be redirected
+	// to "/api/" first. /auth needs no line here: Mount already registers both
+	// "/auth/" and "/auth" (registering them again would panic), and its own
+	// mux comes from httpx.NewMux, which answers unknown paths itself.
+	mux.HandleFunc("/api/", httpx.NotFound)
+	mux.HandleFunc("/api", httpx.NotFound)
 	httpx.Mount(mux, "/api/admin", admin.Routes())
 	httpx.Mount(mux, "/api/advent", advent.Routes())
 	httpx.Mount(mux, "/api/avatars", avatars.Routes())

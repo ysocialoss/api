@@ -1,10 +1,14 @@
 package domains
 
-import "net/http"
+import (
+	"net/http"
+
+	"ysocial.cc/api/internal/httpx"
+)
 
 // Routes is mounted at /api/domains.
 func Routes() http.Handler {
-	mux := http.NewServeMux()
+	mux := httpx.NewMux()
 
 	mux.HandleFunc("GET /icon/{domain}", getIconDomainHandler)
 	mux.HandleFunc("GET /{$}", getRootHandler)

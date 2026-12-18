@@ -10,7 +10,7 @@ import (
 
 // Routes is mounted at /api/admin/features.
 func Routes() http.Handler {
-	mux := http.NewServeMux()
+	mux := httpx.NewMux()
 
 	httpx.Mount(mux, "/events", events.Routes())
 	httpx.Mount(mux, "/invites", invites.Routes())

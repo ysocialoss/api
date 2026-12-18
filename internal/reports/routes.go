@@ -1,10 +1,14 @@
 package reports
 
-import "net/http"
+import (
+	"net/http"
+
+	"ysocial.cc/api/internal/httpx"
+)
 
 // Routes is mounted at /api/reports.
 func Routes() http.Handler {
-	mux := http.NewServeMux()
+	mux := httpx.NewMux()
 
 	mux.HandleFunc("GET /reasons", getReasonsHandler)
 	mux.HandleFunc("POST /{$}", postRootHandler)

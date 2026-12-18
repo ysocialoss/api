@@ -1,10 +1,14 @@
 package appeals
 
-import "net/http"
+import (
+	"net/http"
+
+	"ysocial.cc/api/internal/httpx"
+)
 
 // Routes is mounted at /api/admin/appeals.
 func Routes() http.Handler {
-	mux := http.NewServeMux()
+	mux := httpx.NewMux()
 
 	mux.HandleFunc("GET /{$}", getRootHandler)
 	mux.HandleFunc("POST /{id}/resolve", postIDResolveHandler)

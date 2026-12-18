@@ -8,7 +8,7 @@ import (
 
 // Routes is mounted at /api/profiles.
 func Routes() http.Handler {
-	mux := http.NewServeMux()
+	mux := httpx.NewMux()
 
 	mux.HandleFunc("GET /pronouns/recommendations", getPronounsRecommendationsHandler)
 	mux.HandleFunc("GET /badge-icons/{icon}", getBadgeIconsIconHandler)

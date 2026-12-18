@@ -19,6 +19,22 @@ func NotImplemented(w http.ResponseWriter, r *http.Request) {
 	Error(w, http.StatusNotImplemented, "not_implemented")
 }
 
+// NotFound answers routes that do not exist.
+func NotFound(w http.ResponseWriter, r *http.Request) {
+	Error(w, http.StatusNotFound, "route_not_found")
+}
+
+// NewMux returns a ServeMux that answers unknown paths with a 404.
+// Route packages use it instead of http.NewServeMux.
+//
+// "/" is the least specific pattern there is, so it only receives requests
+// that no other route in the mux claims.
+func NewMux() *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", NotFound)
+	return mux
+}
+
 // Mount serves h at prefix and everything below it, with prefix stripped.
 // Unlike mux.Handle(prefix+"/", http.StripPrefix(...)), the bare prefix is served too
 // (as "/", so it matches "GET /{$}") instead of being redirected to prefix+"/".

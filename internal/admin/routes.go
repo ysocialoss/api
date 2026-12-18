@@ -19,7 +19,7 @@ import (
 
 // Routes is mounted at /api/admin.
 func Routes() http.Handler {
-	mux := http.NewServeMux()
+	mux := httpx.NewMux()
 
 	httpx.Mount(mux, "/activity", activity.Routes())
 	httpx.Mount(mux, "/appeals", appeals.Routes())

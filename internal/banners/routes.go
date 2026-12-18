@@ -1,10 +1,14 @@
 package banners
 
-import "net/http"
+import (
+	"net/http"
+
+	"ysocial.cc/api/internal/httpx"
+)
 
 // Routes is mounted at /api/banners.
 func Routes() http.Handler {
-	mux := http.NewServeMux()
+	mux := httpx.NewMux()
 
 	mux.HandleFunc("POST /gifs/search", postGifsSearchHandler)
 	mux.HandleFunc("POST /gifs", postGifsHandler)

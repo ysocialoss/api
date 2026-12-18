@@ -8,7 +8,7 @@ import (
 
 // Routes is mounted at /api/songs.
 func Routes() http.Handler {
-	mux := http.NewServeMux()
+	mux := httpx.NewMux()
 
 	mux.HandleFunc("GET /search", getSearchHandler)
 	mux.HandleFunc("POST /{id}/select", postIDSelectHandler)
