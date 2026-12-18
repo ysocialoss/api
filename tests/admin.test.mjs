@@ -416,6 +416,9 @@ test("staff sessions can read admin data and role changes take effect on the nex
     const existingPost = await fetch(base + "/api/posts/" + post.id).then(res => res.json());
     assert.equal(existingPost.post.author.handle, "renamed");
     assert.equal((await editProfile(developmentAdmin.id, "changeUsername", "staff_test")).status, 409);
+    assert.equal((await editProfile(user.id, "changeName", "Team ✓ (official) 🎉")).status, 200);
+    assert.equal((await details()).name, "Team ✓ (official) 🎉");
+    assert.equal((await editProfile(user.id, "changeName", "Team\u202E")).status, 400);
     assert.equal((await editProfile(user.id, "changeName", "New Name")).status, 200);
     assert.equal((await editProfile(user.id, "changeBio", "a".repeat(161))).status, 400);
     assert.equal((await editProfile(user.id, "changeBio", "Updated bio")).status, 200);

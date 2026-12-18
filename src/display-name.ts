@@ -31,6 +31,26 @@ export function displayNameError(value: string): string | null {
   return null;
 }
 
+const emoji = /\p{RGI_Emoji}/gv;
+const adminAllowedName = /^[\p{L}\p{M}\p{N}\p{P}\p{S} ]+$/u;
+const blankSymbol = /\u2800/u;
+
+export function adminDisplayNameError(value: string): string | null {
+  if (!value) return "empty";
+  if ([...value].length > displayNameLimit) return "too_long";
+  const rest = value.replace(emoji, "x");
+  if (!adminAllowedName.test(rest) || invisible.test(rest) || blankSymbol.test(rest))
+    return "invalid_characters";
+  if (leadingMark.test(value) || markRun.test(value)) return "invalid_marks";
+  return null;
+}
+
+export const adminDisplayNameSchema = z
+  .string()
+  .max(displayNameLimit * 4)
+  .transform(normalizeDisplayName)
+  .refine((value) => adminDisplayNameError(value) === null);
+
 export const displayNameSchema = z
   .string()
   .max(displayNameLimit * 4)
